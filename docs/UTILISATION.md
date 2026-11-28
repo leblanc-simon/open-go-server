@@ -180,19 +180,28 @@ spec:
 uber-jar Quarkus, Micronaut :
 
 ```sh
-sudo ogs site create api.fr --kind java --runtime 21.0.13.1+2-tem
+sudo ogs site create api.fr --kind java --runtime 21-tem
+# java 21-tem → 21.0.13.1+2-tem (dernière version publiée par SDKMAN)
 ```
 
 ```yaml
 spec:
   app:
     kind: java
-    runtime: 21.0.13.1+2-tem     # version au sens de SDKMAN, distribution comprise
+    runtime: 21.0.13.1+2-tem     # identifiant exact de SDKMAN, distribution comprise
     entrypoint: app.jar          # relatif à www/ ; app.jar par défaut
     env:
       JAVA_OPTS: -Xmx512m -Dspring.profiles.active=prod
 ```
 
+- `--runtime` accepte un **alias** (D139) : `21` (Temurin par défaut), `21-tem`, `17-zulu`, `25-amzn`.
+  ogs le résout **une seule fois**, à la création, vers la dernière version publiée par SDKMAN, et la
+  déclaration ne porte que l'identifiant exact : le JDK ne change jamais de lui-même. Pour monter de
+  version, `sudo ogs runtime install apifr 21` résout de nouveau et met la déclaration à jour, puis
+  `ogs apply` bascule et redémarre. Un alias écrit à la main dans le YAML est refusé au plan (code 3), avec
+  cette commande. Les distributions de la famille GraalVM (`graal`, `graalce`, `mandrel`, `nik`) sont
+  numérotées d'après GraalVM et non d'après Java : elles exigent l'identifiant complet (`sdk list java`).
+  SDKMAN injoignable : code 5, donner l'identifiant complet ;
 - le JDK est installé **par SDKMAN dans le home du projet**, sous son identité, sans toucher à son
   `.bashrc` ; `~/.local/bin/java` le désigne. L'installateur de SDKMAN exige `curl`, `zip` et `unzip` sur
   la machine : sans eux, l'étape échoue en les nommant (code 6) ;

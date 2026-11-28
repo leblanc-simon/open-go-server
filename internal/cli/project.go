@@ -68,7 +68,12 @@ func newProjectCreateCommand(app *App) *cobra.Command {
 				p.Spec.App.Version = appVer
 			}
 			if runtime != "" {
-				p.Spec.App.Runtime = runtime
+				// L'alias Java est résolu ici, une fois (D139).
+				exact, err := app.resolveRuntime(cmd.Context(), kindRuntime(kind), runtime)
+				if err != nil {
+					return err
+				}
+				p.Spec.App.Runtime = exact
 			}
 			p.Spec.App.Command = command
 			p.Spec.App.EnvFile = envFile
@@ -165,7 +170,7 @@ func newProjectCreateCommand(app *App) *cobra.Command {
 	// Sans elle, un projet Node, Ruby ou Python est déclaré mais inapplicable :
 	// la validation exige la version du runtime, et rien ne permettait de la
 	// donner autrement qu'en éditant le fichier à la main.
-	f.StringVar(&runtime, "runtime", "", "version du runtime pour Node, Ruby, Python ou Java (exemple 22.14.0, 21.0.13.1+2-tem)")
+	f.StringVar(&runtime, "runtime", "", "version du runtime pour Node, Ruby, Python ou Java (exemple 22.14.0, 21.0.13.1+2-tem, ou 21-tem : la dernière Java 21 de Temurin)")
 	f.StringVar(&command, "command", "", "commande lancée par le service d'un projet custom (exemple '/home/x/www/bin/serveur --port ${PORT}')")
 	f.BoolVar(&envFile, "env-file", false, "brancher /etc/ogs/env/<id>.env sur le service applicatif")
 	f.StringVar(&envName, "env", "prod", "environnement : prod ou prep")

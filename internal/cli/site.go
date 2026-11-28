@@ -75,6 +75,13 @@ func newSiteCreateCommand(app *App) *cobra.Command {
 			"tout en une saga : si une étape critique échoue, les précédentes sont défaites.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Un alias Java est résolu avant tout : la déclaration ne porte que
+			// l'identifiant exact (D139).
+			runtime, err := app.resolveRuntime(cmd.Context(), kindRuntime(opts.kind), opts.runtime)
+			if err != nil {
+				return err
+			}
+			opts.runtime = runtime
 			p, err := app.buildSite(args[0], opts)
 			if err != nil {
 				return err
@@ -189,7 +196,7 @@ func newSiteCreateCommand(app *App) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&opts.kind, "kind", string(model.KindSymfony), "type d'application ("+kindsList()+")")
 	f.StringVar(&opts.appVersion, "app-version", "auto", "version applicative")
-	f.StringVar(&opts.runtime, "runtime", "", "version du runtime pour Node, Ruby, Python ou Java (exemple 22.14.0, 21.0.13.1+2-tem)")
+	f.StringVar(&opts.runtime, "runtime", "", "version du runtime pour Node, Ruby, Python ou Java (exemple 22.14.0, 21.0.13.1+2-tem, ou 21-tem : la dernière Java 21 de Temurin)")
 	f.StringVar(&opts.command, "command", "", "commande lancée par le service d'un projet custom (exemple '/home/x/www/bin/serveur --port ${PORT}')")
 	f.BoolVar(&opts.envFile, "env-file", false, "brancher /etc/ogs/env/<id>.env sur le service applicatif")
 	f.StringVar(&opts.phpVersion, "php", "", "version PHP (défaut "+model.DefaultPHPVersion+")")

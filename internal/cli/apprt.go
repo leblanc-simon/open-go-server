@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"text/tabwriter"
 
@@ -92,7 +93,9 @@ func newRuntimeInstallCommand(app *App) *cobra.Command {
 		Use:   "install <id> <version>",
 		Short: "Installer une version de runtime dans le home d'un projet",
 		Long: "L'installation télécharge depuis Internet et s'exécute sous l'identité du\n" +
-			"projet. Le lien de ~/.local/bin est mis à jour pour désigner la version demandée.",
+			"projet. Le lien de ~/.local/bin est mis à jour pour désigner la version demandée.\n" +
+			"Pour Java, « 21 » ou « 21-tem » désignent la dernière version publiée par\n" +
+			"SDKMAN, et la déclaration reçoit son identifiant exact.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := app.loadProject(args[0])
@@ -107,6 +110,11 @@ func newRuntimeInstallCommand(app *App) *cobra.Command {
 				return exitf(CodeUsage, "le projet %s n'a pas de runtime applicatif "+
 					"(types concernés : go, node, python, ruby, java)", p.ID())
 			}
+			version, err := app.resolveRuntime(cmd.Context(), at.Runtime, args[1])
+			if err != nil {
+				return err
+			}
+			args[1] = version
 			if at.Runtime != appprov.RuntimeGo && at.Runtime != appprov.RuntimeCustom {
 				if err := appprov.CheckVersion(args[1]); err != nil {
 					return exitf(CodeUsage, "%s", err)
@@ -226,4 +234,62 @@ func newAppSetCommand(app *App) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&kind, "kind", "", "nouveau type d'application")
 	return cmd
+}
+
+// sdkmanAPI est la racine de l'API de SDKMAN, que les tests remplacent par un
+// faux serveur.
+var sdkmanAPI = appprov.SDKMANAPI
+
+// resolveRuntime rend l'identifiant exact d'une version de runtime. Seul Java
+// a des alias (D139) : « 21 » ou « 21-tem » désignent la dernière version
+// publiée par SDKMAN, résolue ici, une fois, par la commande qui écrit la
+// déclaration — jamais au plan ni à l'apply, qui ne changent pas de JDK d'eux-mêmes.
+// Toute autre version passe telle quelle.
+func (a *App) resolveRuntime(ctx context.Context, runtime, version string) (string, error) {
+	if runtime != appprov.RuntimeJava || version == "" {
+		return version, nil
+	}
+	alias, ok, err := appprov.ParseJavaAlias(version)
+	if err != nil {
+		return "", exitf(CodeValidation, "%s", err)
+	}
+	if !ok {
+		return version, nil
+	}
+	ids, err := appprov.SDKMANJavaVersions(ctx, sdkmanAPI)
+	if err != nil {
+		return "", exitf(CodeDependency, "%s — donner l'identifiant complet (« 21.0.13.1+2-tem »)", err)
+	}
+	exact, err := alias.Pick(ids)
+	if err != nil {
+		return "", exitf(CodeValidation, "%s", err)
+	}
+	a.printf("java %s → %s (dernière version publiée par SDKMAN)\n", version, exact)
+	return exact, nil
+}
+
+// checkRuntimeAlias refuse un alias Java écrit à la main dans la déclaration
+// (D139) : le résoudre à chaque plan changerait de JDK, et redémarrerait
+// l'application, à chaque version publiée. Jugé au plan du projet visé, jamais
+// au chargement.
+func checkRuntimeAlias(p *model.Project) error {
+	if p.Spec.App.Kind != model.KindJava {
+		return nil
+	}
+	v := p.Spec.App.Runtime
+	if _, ok, _ := appprov.ParseJavaAlias(v); !ok {
+		return nil
+	}
+	return exitf(CodeValidation, "projet %s :\nspec.app.runtime : %q est un alias, que la déclaration ne porte pas "+
+		"— « ogs runtime install %s %s » le résout et écrit l'identifiant exact", p.ID(), v, p.ID(), v)
+}
+
+// kindRuntime rend le runtime d'un type d'application, vide pour un type
+// inconnu : la création le refuse ensuite en le nommant.
+func kindRuntime(kind string) string {
+	at, err := model.Resolve(model.AppKind(kind), "")
+	if err != nil {
+		return ""
+	}
+	return at.Runtime
 }

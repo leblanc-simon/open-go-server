@@ -343,17 +343,19 @@ echo "--- Java : un JDK par SDKMAN dans le home, un jar lancé par le lien gér�
 # SDKMAN exige zip et unzip, que l'image ne porte pas : ce sont des prérequis du
 # runtime, comme git pour rbenv et pyenv.
 apt-get update -qq && apt-get install -y -qq --no-install-recommends zip unzip >/dev/null
-# SDKMAN retire de sa liste les versions dépassées : la plus récente Temurin 21
-# est lue chez lui plutôt que figée ici.
-jdk=$(curl -fsSL "https://api.sdkman.io/2/candidates/java/linuxx64/versions/list?current=&installed=" |
-    grep -oE '\b21\.[0-9.+]+-tem\b' | head -1)
-if [ -z "$jdk" ]; then
-    echo "ÉCHEC : aucune version Temurin 21 annoncée par SDKMAN"
+# SDKMAN retire de sa liste les versions dépassées : la version n'est pas figée
+# ici, l'alias « 21-tem » la résout à la création, et la déclaration porte
+# l'identifiant exact (D139).
+sortie=$(ogs site create java.test --kind java --runtime 21-tem --tls=false --yes 2>&1)
+echo "$sortie" | grep -Ei "java 21-tem →|runtime|unité|⚠|✗" | head -6
+jdk=$(sed -n 's/^ *runtime: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' /etc/ogs/projects/javatest.yaml)
+case "$jdk" in
+21.*-tem) echo "version retenue : $jdk" ;;
+*)
+    echo "ÉCHEC : la déclaration ne porte pas l'identifiant exact d'une Temurin 21 (« $jdk »)"
     exit 1
-fi
-echo "version retenue : $jdk"
-ogs site create java.test --kind java --runtime "$jdk" --tls=false --yes 2>&1 |
-    grep -Ei "runtime|unité|⚠|✗" | head -5
+    ;;
+esac
 binaire=/home/java.test/.sdkman/candidates/java/$jdk/bin/java
 if [ ! -x "$binaire" ]; then
     echo "ÉCHEC : le JDK n'est pas là où ogs l'attend"
