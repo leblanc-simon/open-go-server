@@ -58,7 +58,7 @@ code de retour 6.
 | `php-plain`      | `www`              | PHP-FPM                                            |
 | `php-prestashop` | `www`              | PHP-FPM, réglages PHP adaptés, `.htaccess` actifs  |
 | `php-symfony`    | `www/public`       | PHP-FPM (`www/web` pour Symfony 3.4)               |
-| `node`, `python`, `ruby`, `go` | —    | un service supervisé, derrière un reverse-proxy   |
+| `node`, `python`, `ruby`, `go`, `java` | — | un service supervisé, derrière un reverse-proxy |
 | `custom`         | —                  | la commande de votre choix, supervisée de même    |
 
 Le code applicatif se dépose dans `/home/<host>/www`. Les journaux sont sous
@@ -176,9 +176,36 @@ spec:
       timeout: 30s
 ```
 
+**Java** (D138) suit la même logique, pour une application lancée par `java -jar` — Spring Boot, un
+uber-jar Quarkus, Micronaut :
+
+```sh
+sudo ogs site create api.fr --kind java --runtime 21.0.13.1+2-tem
+```
+
+```yaml
+spec:
+  app:
+    kind: java
+    runtime: 21.0.13.1+2-tem     # version au sens de SDKMAN, distribution comprise
+    entrypoint: app.jar          # relatif à www/ ; app.jar par défaut
+    env:
+      JAVA_OPTS: -Xmx512m -Dspring.profiles.active=prod
+```
+
+- le JDK est installé **par SDKMAN dans le home du projet**, sous son identité, sans toucher à son
+  `.bashrc` ; `~/.local/bin/java` le désigne. L'installateur de SDKMAN exige `curl`, `zip` et `unzip` sur
+  la machine : sans eux, l'étape échoue en les nommant (code 6) ;
+- l'unité lance `~/.local/bin/java $JAVA_OPTS -jar <entrypoint>` depuis `www/` ; `JAVA_OPTS` se règle dans
+  `env` ou dans le fichier d'environnement (voir ci-dessous) ;
+- l'application écoute **sur un port local**, comme Go : elle reçoit `PORT`, `HOST`, `LISTEN_ADDR`, et
+  `SERVER_PORT`/`SERVER_ADDRESS`, que Spring Boot lit sans aucune configuration.
+
+Un autre mode de lancement (classpath, script de démarrage) relève de `custom`.
+
 ### 5. Un service quelconque
 
-Quand aucun type ne convient — un binaire Rust, un serveur Java, un outil livré tout compilé —, `custom`
+Quand aucun type ne convient — un binaire Rust, un outil livré tout compilé —, `custom`
 supervise la commande que vous écrivez, sans installer de runtime ni poser de lien :
 
 ```sh
@@ -209,7 +236,7 @@ spec:
   vers les secrets d'un voisin. ogs le crée vide en `0600 root:root` et **ne le réécrit jamais** ; une
   modification prend effet au redémarrage (`sudo ogs service restart outilfr`). Ses valeurs l'emportent
   sur celles de `env` — y compris sur `PORT` : ne l'y redéfinissez pas. Il est archivé chiffré et supprimé
-  avec le projet. `envFile` vaut aussi pour `node`, `python`, `ruby` et `go`.
+  avec le projet. `envFile` vaut aussi pour `node`, `python`, `ruby`, `go` et `java`.
 - Un démon **sans HTTP** (consommateur de file, worker) ne relève pas de ce type, qui est toujours exposé
   par le vhost : déclarez-le dans `spec.services`.
 
@@ -351,6 +378,12 @@ La préproduction reçoit l'identifiant `shopfrprep`, un host sous le domaine de
 utilisateur, ses propres bases et un pool PHP plus modeste. Elle est servie par le certificat wildcard partagé des
 préproductions : aucun appel à l'autorité de certification.
 
+Chaque base de la production garde son rôle dans la préproduction — la base principale reste principale,
+une base de statistiques reste une base de rôle, avec son propre compte —, et un compte que deux bases
+partagent dans la source le reste. Seule la **première** base reçoit les données : les autres sont créées
+vides, et la sortie les nomme avec le remède (`ogs db dump` de la production, puis `ogs db restore` dans la
+préproduction), code 6.
+
 Le contenu de `www/` est recopié sans suivre aucun lien : un lien est recopié comme lien, et un `www` de
 production remplacé par un lien fait refuser la copie. Seuls sont recopiés les fichiers du compte de
 production : ce qui appartient à root ou à www-data est écarté et nommé dans la sortie, de même que les
@@ -370,8 +403,9 @@ production, avec ses identifiants, et donnerait au compte de préproduction ses 
   recopiés** — pour Symfony `.env.local`, `.env.local.php`, `.env.<env>.local`, la clé du coffre
   (`config/secrets/<env>/*.decrypt.private.php`) et `app/config/parameters.yml` (3.4) ; pour Prestashop
   `app/config/parameters.php`, `parameters.yml` et `config/settings.inc.php` ; pour Node, Python, Ruby,
-  Go et `custom` `.env`, `.env.local`, `.env.<env>.local`, `.env.production`, et `config/master.key` pour
-  Rails —, pas plus que le cache compilé depuis cette configuration (`var/cache`). Un autre nom que leur
+  Go, Java et `custom` `.env`, `.env.local`, `.env.<env>.local`, `.env.production`, `config/master.key`
+  pour Rails, et pour Java `application*.properties` et `application*.yml` (à la racine de `www/` et sous
+  `config/`) —, pas plus que le cache compilé depuis cette configuration (`var/cache`). Un autre nom que leur
   donne un lien physique ne l'est pas davantage, ou il est nommé s'il a été recopié avant qu'ogs ne les
   rencontre ;
 - les secrets qu'ogs connaît de la production — les mots de passe qu'il a générés pour ses bases et son
@@ -512,6 +546,31 @@ Les unités sont durcies : `/home` y est en lecture seule, hormis `www/var` du p
 d'exécution `/run/ogs/<id>`. Un worker qui doit écrire ailleurs échouera en « Read-only file system » —
 écrire sous `www/var`.
 
+### Maintenance du broker
+
+Pour une intervention sur RabbitMQ, les consommateurs de file s'arrêtent et repartent d'une commande, sur
+tout le parc ou sur les projets nommés (D136) :
+
+```sh
+sudo ogs amqp stop                  # tous les consommateurs du parc
+sudo ogs amqp stop shopfr blogfr    # ceux de deux projets
+sudo ogs amqp start                 # relance les instances activées
+```
+
+Seuls sont visés les services `symfony-messenger` et `rabbitmq-consumer` : ni l'application supervisée, ni
+les `worker`, dont rien ne dit qu'ils lisent une file. L'arrêt est respecté par `apply`, qui ne les relance
+pas ; il ne survit pas, en revanche, à un redémarrage de la machine — c'est un geste d'exploitation, pas une
+déclaration (`enabled: false` l'est). `--dry-run` nomme les instances visées sans rien arrêter.
+
+Quand le broker tourne **sur la machine** (`rabbitmq-server.service` installé), ogs pose et active une unité
+`ogs-amqp.service` qui lui est liée (D137) : tout arrêt du broker — `systemctl stop`, ou le redémarrage
+qu'apt fait à une mise à jour — arrête d'abord les consommateurs, pendant que le broker répond encore, et
+son démarrage les relance après lui. Les workers ne bouclent plus sur un broker absent jusqu'à épuiser leurs
+relances. Deux conséquences à connaître : un démarrage du broker relance **tous** les consommateurs activés,
+y compris un worker arrêté par `ogs service stop` ; et `systemctl disable ogs-amqp` est respecté — le plan
+le signale (code 6) sans la réactiver. Un broker en conteneur ou sur une autre machine n'est pas couvert :
+passer alors par `ogs amqp stop|start`.
+
 ## Migrer depuis un ancien serveur
 
 Deux situations, deux chemins :
@@ -613,6 +672,29 @@ sudo ogs                                    # interface en mode texte
 ```
 
 Toutes les commandes acceptent `-o json` ou `-o yaml`, et `man ogs-<commande>` détaille chacune.
+
+### Script de déploiement commun
+
+Si la machine porte `/opt/deploy.sh` (posé par le script d'installation du serveur), chaque projet reçoit
+dans son home un lien `deploy.sh` vers lui et une configuration `deploy.conf` (D132), que l'utilisateur du
+projet lance sous son compte :
+
+```sh
+cd ~ && ./deploy.sh                   # depuis le compte du projet ; -n pour une simulation
+```
+
+`deploy.conf` (0600, au compte du projet) est posé **une fois** : `FRAMEWORK` d'après le type
+(`symfony`, `prestashop`, `auto` pour `php-plain`, `none` sinon), `BRANCH` (`main`, `preprod` en
+préproduction), `ENVIRONNEMENT`. Il appartient ensuite au projet, qui y ajoute ses réglages et ses fonctions
+`hook_<étape>` ; ogs ne le réécrit pas, même si le type ou la branche changent. Seules deux variables suivent
+la déclaration à chaque apply : `SERVICE_CMD_STOP` et `SERVICE_CMD_START` sont posées **vides** tant que le
+projet n'a ni service ni application supervisée — le script n'appelle alors pas `sudo ogs my stop|start`,
+qui n'aurait rien à piloter —, et retirées quand un service apparaît, le défaut du script reprenant la main.
+Une valeur non vide écrite par l'exploitant n'est jamais touchée.
+
+Un `deploy.sh` qui n'est pas ce lien — le script propre d'un projet repris — reste en place, sans
+avertissement. `ogs doctor` vérifie que `/opt/deploy.sh` n'est inscriptible que par root : il s'exécute sous
+l'identité de tous les projets.
 
 ### Certificat repris d'un autre serveur
 
