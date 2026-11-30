@@ -360,18 +360,25 @@ func (p *Provider) build(proj *model.Project, endpoint Endpoint, legacyPython bo
 	}
 	// Le point d'écoute est transmis par l'environnement : c'est le code
 	// applicatif qui décide, et ogs ne peut pas le lui imposer (§7.11.3).
+	own := map[string]string{}
 	if endpoint.Unix() {
-		env["SOCKET_PATH"] = endpoint.Socket
+		own["SOCKET_PATH"] = endpoint.Socket
 	} else {
-		env["HOST"] = "127.0.0.1"
-		env["PORT"] = strconv.Itoa(endpoint.Port)
-		env["LISTEN_ADDR"] = endpoint.Address
+		own["HOST"] = "127.0.0.1"
+		own["PORT"] = strconv.Itoa(endpoint.Port)
+		own["LISTEN_ADDR"] = endpoint.Address
 		if at.Runtime == RuntimeJava {
 			// Spring Boot lit server.port et server.address par ces variables :
 			// l'application écoute là où ogs relaie, sans configuration.
-			env["SERVER_PORT"] = strconv.Itoa(endpoint.Port)
-			env["SERVER_ADDRESS"] = "127.0.0.1"
+			own["SERVER_PORT"] = strconv.Itoa(endpoint.Port)
+			own["SERVER_ADDRESS"] = "127.0.0.1"
 		}
+	}
+	for k, v := range own {
+		env[k] = v
+	}
+	if err := expandEndpoint(env, proj.Spec.App.Env, own); err != nil {
+		return nil, err
 	}
 	body, err := p.Templates.Render("systemd/app.service", map[string]any{
 		"Description": fmt.Sprintf("ogs %s — application %s", proj.ID(), at.Runtime),
@@ -396,6 +403,47 @@ func (p *Provider) build(proj *model.Project, endpoint Endpoint, legacyPython bo
 		Generated: p.now(),
 		Template:  p.Templates.OverridePath("systemd/app.service"),
 	}, body, "#"), nil
+}
+
+// endpointVars sont les variables du point d'écoute qu'une valeur de
+// « spec.app.env » peut référencer par « ${NOM} » (D141).
+var endpointVars = []string{"PORT", "HOST", "LISTEN_ADDR", "SOCKET_PATH"}
+
+// expandEndpoint remplace, dans les valeurs déclarées, les références
+// « ${PORT} », « ${HOST} », « ${LISTEN_ADDR} » et « ${SOCKET_PATH} » par ce
+// qu'ogs transmet à l'unité. systemd ne développe rien dans « Environment= » :
+// une application qui lit son port sous un autre nom — MB_JETTY_PORT pour
+// Metabase — devait le recopier à la main depuis l'unité écrite. Toute autre
+// référence reste telle quelle. Une variable que le mode d'écoute ne fournit pas
+// — « ${PORT} » sous un socket — est refusée : développée en chaîne vide,
+// l'application démarrerait sur son port par défaut, que le vhost ne relaie pas.
+func expandEndpoint(env, declared, endpoint map[string]string) error {
+	keys := make([]string, 0, len(declared))
+	for k := range declared {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if _, own := endpoint[k]; own {
+			// ogs a posé la sienne par-dessus : rien de déclaré n'y survit.
+			continue
+		}
+		v := declared[k]
+		for _, name := range endpointVars {
+			ref := "${" + name + "}"
+			if !strings.Contains(v, ref) {
+				continue
+			}
+			value, ok := endpoint[name]
+			if !ok {
+				return fmt.Errorf("spec.app.env.%s : %s n'est pas fourni par le mode d'écoute de cette "+
+					"application (socket : SOCKET_PATH ; port : PORT, HOST, LISTEN_ADDR)", k, ref)
+			}
+			v = strings.ReplaceAll(v, ref, value)
+		}
+		env[k] = v
+	}
+	return nil
 }
 
 // command construit la ligne d'exécution selon le runtime.

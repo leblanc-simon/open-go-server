@@ -208,7 +208,20 @@ spec:
 - l'unité lance `~/.local/bin/java $JAVA_OPTS -jar <entrypoint>` depuis `www/` ; `JAVA_OPTS` se règle dans
   `env` ou dans le fichier d'environnement (voir ci-dessous) ;
 - l'application écoute **sur un port local**, comme Go : elle reçoit `PORT`, `HOST`, `LISTEN_ADDR`, et
-  `SERVER_PORT`/`SERVER_ADDRESS`, que Spring Boot lit sans aucune configuration.
+  `SERVER_PORT`/`SERVER_ADDRESS`, que Spring Boot lit sans aucune configuration ;
+- une application qui lit son port sous un autre nom le reçoit par une **référence** dans `env` (D141) —
+  `${PORT}`, `${HOST}`, `${LISTEN_ADDR}`, ou `${SOCKET_PATH}` en mode socket —, qu'ogs développe en
+  écrivant l'unité. Pour Metabase :
+
+  ```yaml
+      entrypoint: metabase.jar
+      env:
+        MB_JETTY_HOST: ${HOST}
+        MB_JETTY_PORT: ${PORT}
+  ```
+
+  Cela vaut pour tous les types supervisés. Une variable que le mode d'écoute ne fournit pas (`${PORT}`
+  sous `listen: socket`) fait refuser le plan du projet.
 
 Un autre mode de lancement (classpath, script de démarrage) relève de `custom`.
 

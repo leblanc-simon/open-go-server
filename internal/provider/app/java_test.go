@@ -101,3 +101,57 @@ func TestLaVersionSeLitDansLePremierMotNumérique(t *testing.T) {
 		}
 	}
 }
+
+// D141 : une valeur de spec.app.env référence le point d'écoute par « ${PORT} » —
+// Metabase lit son port dans MB_JETTY_PORT, que rien d'autre ne lui donnait.
+func TestUneValeurDEnvRéférenceLePointDÉcoute(t *testing.T) {
+	prov, proj := fixture(t, model.KindJava)
+	proj.Spec.App.Runtime = "21.0.5-tem"
+	proj.Spec.App.Env = map[string]string{
+		"MB_JETTY_PORT": "${PORT}",
+		"MB_JETTY_HOST": "${HOST}",
+		"JAVA_OPTS":     "-Dadresse=${LISTEN_ADDR} -Dautre=${AUTRE} -Dp=${PORT}${PORT}",
+		"PORT":          "3000",
+	}
+	endpoint, err := prov.Endpoint(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := prov.Build(proj, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(content)
+	for _, attendu := range []string{
+		"Environment=MB_JETTY_PORT=26001\n", "Environment=MB_JETTY_HOST=127.0.0.1\n",
+		"-Dadresse=127.0.0.1:26001 -Dautre=${AUTRE} -Dp=2600126001",
+		"Environment=PORT=26001\n",
+	} {
+		if !strings.Contains(text, attendu) {
+			t.Errorf("%q absent de l'unité :\n%s", attendu, text)
+		}
+	}
+	if proj.Spec.App.Env["MB_JETTY_PORT"] != "${PORT}" {
+		t.Error("la déclaration ne doit pas être modifiée par le rendu")
+	}
+
+	// Sous un socket, ${PORT} n'existe pas : vide, l'application écouterait sur
+	// son port par défaut, que le vhost ne relaie pas.
+	proj.Spec.App.Listen = "socket"
+	endpoint, err = prov.Endpoint(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prov.Build(proj, endpoint); err == nil || !strings.Contains(err.Error(), "spec.app.env.") ||
+		!strings.Contains(err.Error(), "${") {
+		t.Errorf("une référence que le mode d'écoute ne fournit pas doit être refusée : %v", err)
+	}
+	proj.Spec.App.Env = map[string]string{"CHEMIN": "unix:${SOCKET_PATH}"}
+	content, err = prov.Build(proj, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "Environment=CHEMIN=unix:"+endpoint.Socket+"\n") {
+		t.Errorf("${SOCKET_PATH} doit être développé :\n%s", content)
+	}
+}
