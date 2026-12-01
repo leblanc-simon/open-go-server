@@ -15,7 +15,7 @@ PHP, le vhost, le certificat. Un fichier de dix lignes suffit à un site complet
 montre la forme développée.
 
 Chaque projet reçoit un **identifiant** dérivé de son host (`shop.fr` → `shopfr`), qui nomme tout ce qui lui
-appartient : utilisateur et groupe, base, pool PHP, vhost, unités systemd, fichier cron.
+appartient : utilisateur et groupe, base, pool PHP, vhost, unités systemd, timers de ses tâches.
 
 ## Le cycle de travail
 
@@ -141,8 +141,9 @@ sudo ogs site create shop.fr \
   `rabbitmq-consumer`, et ogs déclare un exchange direct, une file par transport et leurs bindings —
   files d'échec et exchange de rejet seulement par `ogs amqp messenger <id> --failed` ;
 - `--service` démarre trois consommateurs de la file (voir [Les services](#les-services)) ;
-- `--cron` pose une tâche chaque minute, sous l'utilisateur du projet, enveloppée dans `flock` pour ne
-  jamais se chevaucher, journalisée dans `~/logs/`.
+- `--cron` pose une tâche chaque minute — un service et un timer systemd (voir
+  [Les tâches planifiées](#les-tâches-planifiées)) —, sous l'utilisateur du projet, enveloppée dans
+  `flock`, journalisée dans `~/logs/`.
   La tâche se place d'abord dans `www/` (ou dans son `workdir`) ; `bin/console …` et `php …` passent par
   `~/.local/bin/php`, sauf si la tâche fixe sa version par `php: "8.2"` (`ogs cron add --php 8.2`) — elle
   ne suit alors plus `ogs php switch`. Un script de `www/` s'écrit `./backup.sh` ou `scripts/backup.sh` :
@@ -333,6 +334,7 @@ spec:
       schedule: "30 3 * * *"
       command: bin/console app:purge --no-interaction
       php: "8.2"                         # facultatif : /usr/bin/php8.2 au lieu du lien géré
+      timezone: UTC                      # facultatif : fuseau de l'horaire (défaut : cron.timezone)
 
   services:
     - name: messenger-async
@@ -682,6 +684,32 @@ la base (`chemins_en_dur`, listés par `controle`), et publier la nouvelle clé 
 neuve, à publier par `ogs mail dkim records <id>` **avant** la bascule, sous un sélecteur différent de
 l'ancien. Abaisser le TTL des zones 48 h à l'avance, et prévenir les tiers qui filtrent sur l'adresse de
 l'ancien serveur (`dependances_externes`).
+
+## Les tâches planifiées
+
+Chaque tâche de `spec.crons` devient une paire d'unités systemd, `ogs-<id>-cron-<nom>.service` et
+`.timer` (D140) ; `/etc/cron.d` n'est plus employé. La déclaration garde la forme de cron : `schedule` a
+ses cinq champs, qu'ogs traduit en `OnCalendar`.
+
+- **Fuseau** : l'horaire est lu dans `Europe/Paris`, ou dans `cron.timezone` de `config.yaml`, ou dans le
+  `timezone` de la tâche. La machine reste en UTC ; la tâche reçoit `TZ`, et `date` y dit l'heure de
+  l'horaire. Changer `cron.timezone` réinterprète tout le parc au prochain apply.
+- **Heure 2 refusée** hors UTC : au passage à l'heure d'été, systemd saute sans un mot une tâche fixée entre
+  02:00 et 03:00. Un horaire dont le champ heure nomme 2 (`30 2 * * *`, `0 1-3 * * *`) est refusé par
+  `ogs cron add` et par le plan du projet (code 3) ; `*` et `*/n` restent admis. `doctor` nomme les tâches
+  concernées. Pour une tâche nocturne : `30 3 * * *`, ou `timezone: UTC`.
+- **Exécution** : `/bin/sh -c`, depuis le répertoire de travail, sous `flock` — `ogs cron run` et le timer
+  s'excluent. `lock: false` est accepté et sans effet : systemd ne relance jamais une tâche encore en
+  cours. À la fin d'une tâche, systemd tue tout ce qu'elle a laissé en arrière-plan ; aucune session PAM
+  n'est ouverte (ni `limits.conf`, ni `/etc/environment`).
+- **Suivi** : `ogs cron list` donne le fuseau, la prochaine échéance et l'état — « en échec » quand la
+  dernière exécution a raté ; `systemctl list-timers 'ogs-*'` et `journalctl -u ogs-<id>-cron-<nom>`
+  le détaillent. Une tâche désactivée garde ses unités, timer arrêté. Un nom accentué est échappé dans le
+  nom des unités, comme par `systemd-escape` (`tâche` → `t\xc3\xa2che`).
+- **Migration** : le premier apply d'un projet pose ses timers et retire `/etc/cron.d/ogs-<id>` ; aucun
+  timer ne démarre tant que ce fichier subsiste — retouché à la main, il ne part que sous `--force`. Le plan
+  annonce le décalage : depuis une machine en UTC, une tâche part **une heure plus tôt l'hiver, deux
+  l'été**. Déplacer d'abord les tâches fixées à l'heure 2 (`ogs doctor` les nomme).
 
 ## Autres opérations courantes
 

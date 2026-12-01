@@ -230,8 +230,10 @@ code=$?
 [ -e /var/lib/ogs/restores/svcfr.json ] && echec "un premier apply défait doit retirer le témoin"
 rm "$pool"
 # L'apply final, lui, échoue le contenu rendu : la restauration se reprend.
-taches=/etc/cron.d/ogs-svcfr
-printf '# tâches posées hors ogs\n' >"$taches"
+# Le timer de la tâche n'est posé que par l'apply final (D113, D140) : un
+# fichier qu'ogs n'a pas écrit à sa place le fait échouer.
+taches='/etc/systemd/system/ogs-svcfr-cron-t\xc3\xa2che.timer'
+printf '[Timer]\nOnCalendar=daily\n' >"$taches"
 sortie=$(ogs project restore "$archive" --yes 2>&1)
 code=$?
 [ "$code" -ne 0 ] && [ "$code" -ne 6 ] || echec "l'apply final devait échouer sur les tâches étrangères (code $code)"
@@ -245,6 +247,7 @@ code=$?
 [ "$code" -eq 0 ] || { echo "$sortie" | tail -6; echec "reprise : code $code"; }
 [ -e /var/lib/ogs/restores/svcfr.json ] && echec "le témoin doit partir avec la restauration achevée"
 [ "$(systemctl is-active ogs-svcfr-veille@1.service)" = active ] || echec "le worker doit tourner après la reprise"
+systemctl is-active --quiet 'ogs-svcfr-cron-t\xc3\xa2che.timer' || echec "le timer de la tâche doit tourner après la reprise"
 ogs diff svcfr >/dev/null 2>&1 || echec "aucun écart ne doit subsister après la reprise"
 echo "  échec nommé, reprise par --resume, témoin retiré, worker actif"
 

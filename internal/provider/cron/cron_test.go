@@ -36,12 +36,12 @@ func fixture(t *testing.T) (*Provider, *model.Project) {
 	return prov, proj
 }
 
-func TestBuildUsesLockAndInterpreterLink(t *testing.T) {
+func TestLaCommandePorteLeVerrouEtLeLienDInterpreteur(t *testing.T) {
 	prov, proj := fixture(t)
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "scheduler", Schedule: "* * * * *", Command: "bin/console schedule:run",
 	}}
-	content, jobs, err := prov.Build(proj)
+	content, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,48 +62,16 @@ func TestBuildUsesLockAndInterpreterLink(t *testing.T) {
 	if strings.Contains(text, "/usr/bin/php8") {
 		t.Error("aucune version de PHP ne doit apparaître en dur")
 	}
-	// La sortie est journalisée, sans courriel.
-	if !strings.Contains(text, `MAILTO=""`) {
-		t.Error("MAILTO doit être vide : les sorties vont dans les journaux")
-	}
-	if !strings.Contains(text, "cron-scheduler.log 2>&1") {
-		t.Errorf("redirection absente :\n%s", text)
-	}
-	// La tâche s'exécute sous l'utilisateur du projet.
-	if !strings.Contains(text, "* * * * * shopfr ") {
-		t.Errorf("identité d'exécution :\n%s", text)
-	}
 }
 
-func TestBuildDisabledJobIsCommentedNotRemoved(t *testing.T) {
-	// Désactiver conserve la trace : la tâche reste lisible et réactivable.
-	prov, proj := fixture(t)
-	disabled := false
-	proj.Spec.Crons = []model.CronJob{{
-		Name: "nettoyage", Schedule: "0 3 * * *", Command: "bin/console app:clean",
-		Enabled: &disabled,
-	}}
-	content, _, err := prov.Build(proj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(content)
-	if !strings.Contains(text, "# nettoyage (désactivée)") {
-		t.Errorf("la désactivation doit être annoncée :\n%s", text)
-	}
-	if !strings.Contains(text, "# 0 3 * * * shopfr") {
-		t.Errorf("la ligne doit être commentée, pas supprimée :\n%s", text)
-	}
-}
-
-func TestBuildWithoutLock(t *testing.T) {
+func TestLaCommandeSansVerrou(t *testing.T) {
 	prov, proj := fixture(t)
 	noLock := false
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "ping", Schedule: "*/5 * * * *", Command: "/usr/bin/curl -s https://exemple.fr",
 		Lock: &noLock,
 	}}
-	content, _, err := prov.Build(proj)
+	content, _, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +156,7 @@ func TestCommandRejectsNewline(t *testing.T) {
 		Name: "injection", Schedule: "* * * * *",
 		Command: "bin/console x\n* * * * * root /bin/evil",
 	}}
-	if _, _, err := prov.Build(proj); err == nil {
+	if _, _, err := construire(prov, proj); err == nil {
 		t.Error("une commande contenant un retour à la ligne doit être refusée")
 	}
 }
@@ -200,7 +168,7 @@ func TestCommandResolvesAgainstWWW(t *testing.T) {
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "scheduler", Schedule: "* * * * *", Command: "bin/console schedule:run",
 	}}
-	content, _, err := prov.Build(proj)
+	content, _, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +178,7 @@ func TestCommandResolvesAgainstWWW(t *testing.T) {
 	}
 	// Un répertoire de travail explicite est respecté.
 	proj.Spec.Crons[0].Workdir = filepath.Join(proj.Spec.Layout.Root, "www", "sous-dossier")
-	content, _, err = prov.Build(proj)
+	content, _, err = construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,61 +192,12 @@ func TestAbsoluteCommandIsLeftAlone(t *testing.T) {
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "sauvegarde", Schedule: "0 2 * * *", Command: "/usr/local/bin/backup.sh --quiet",
 	}}
-	content, _, err := prov.Build(proj)
+	content, _, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(content), "/usr/local/bin/backup.sh --quiet") {
 		t.Errorf("une commande absolue ne doit pas être réécrite :\n%s", content)
-	}
-}
-
-func TestBuildEchappeLePourcent(t *testing.T) {
-	// Un « % » non échappé coupe la ligne de cron : le reste part sur l'entrée
-	// standard, la redirection vers le journal comprise, et la tâche échoue sans
-	// laisser de trace.
-	prov, proj := fixture(t)
-	proj.Spec.Crons = []model.CronJob{{
-		Name: "rapport", Schedule: "0 3 * * *",
-		Command: "bin/console app:rapport --jour=$(date +%F)",
-	}}
-	content, jobs, err := prov.Build(proj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(content)
-	if strings.Contains(text, "+%F") || !strings.Contains(text, `+\%F`) {
-		t.Errorf("le pourcent doit être échappé :\n%s", text)
-	}
-	// La redirection doit rester sur la même ligne que la commande.
-	if !strings.Contains(text, `+\%F) >> `) {
-		t.Errorf("la redirection doit suivre la commande :\n%s", text)
-	}
-	// La tâche rendue reste la chaîne vraie : « ogs cron run » la passe à /bin/sh,
-	// qui ne défait pas la contre-oblique entre apostrophes.
-	if !strings.Contains(jobs[0].Command, "+%F") || strings.Contains(jobs[0].Command, `\%`) {
-		t.Errorf("la commande exécutable ne doit pas être échappée : %q", jobs[0].Command)
-	}
-}
-
-func TestBuildRespecteUnPourcentDejaEchappe(t *testing.T) {
-	// L'idiome connu « date +\%F » est déjà correct : le redoubler écrirait « \\% »,
-	// que cron rendrait comme une contre-oblique suivie d'un saut de ligne.
-	prov, proj := fixture(t)
-	proj.Spec.Crons = []model.CronJob{{
-		Name: "sauvegarde", Schedule: "0 4 * * *",
-		Command: `bin/console app:dump --nom=sauvegarde-$(date +\%F).sql`,
-	}}
-	content, _, err := prov.Build(proj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(content)
-	if strings.Contains(text, `\\%`) {
-		t.Errorf("le pourcent déjà échappé doit être laissé tel quel :\n%s", text)
-	}
-	if !strings.Contains(text, `+\%F`) {
-		t.Errorf("échappement perdu :\n%s", text)
 	}
 }
 
@@ -316,6 +235,19 @@ func TestPlanResteIdempotentAvecUnPourcent(t *testing.T) {
 }
 
 // applique exécute le plan du provider et rend les étapes calculées.
+// construire rend, mises bout à bout, les commandes des tâches, et les tâches.
+func construire(prov *Provider, proj *model.Project) ([]byte, []job, error) {
+	jobs, err := prov.jobs(proj)
+	if err != nil {
+		return nil, nil, err
+	}
+	var b strings.Builder
+	for _, j := range jobs {
+		b.WriteString(j.Command + "\n")
+	}
+	return []byte(b.String()), jobs, nil
+}
+
 func applique(t *testing.T, prov *Provider, proj *model.Project) {
 	t.Helper()
 	ctx := context.Background()
@@ -360,7 +292,7 @@ func TestCommandSePlaceDansLeRepertoireDeTravail(t *testing.T) {
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "export", Schedule: "0 4 * * *", Command: "/usr/local/bin/export.sh",
 	}}
-	_, jobs, err := prov.Build(proj)
+	_, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +305,7 @@ func TestCommandSePlaceDansLeRepertoireDeTravail(t *testing.T) {
 	// Un répertoire explicite est cité : une espace ou une apostrophe ne doit
 	// pas découper la ligne.
 	proj.Spec.Crons[0].Workdir = "/srv/l'export du jour"
-	_, jobs, err = prov.Build(proj)
+	_, jobs, err = construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +320,7 @@ func TestCommandSansVerrouSePlaceAussiDansLeRepertoire(t *testing.T) {
 	proj.Spec.Crons = []model.CronJob{{
 		Name: "scheduler", Schedule: "* * * * *", Command: "bin/console schedule:run", Lock: &lock,
 	}}
-	_, jobs, err := prov.Build(proj)
+	_, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +346,7 @@ func TestPHPFixeLaVersionDeLaTache(t *testing.T) {
 		{Name: "script", Schedule: "* * * * *", Command: "php scripts/purge.php --vieux", PHP: "8.2"},
 		{Name: "lien", Schedule: "* * * * *", Command: "php scripts/purge.php"},
 	}
-	_, jobs, err := prov.Build(proj)
+	_, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,14 +374,14 @@ func TestPHPRefuseCeQuIlNePeutAppliquer(t *testing.T) {
 	}
 	for nom, job := range cas {
 		proj.Spec.Crons = []model.CronJob{job}
-		if _, _, err := prov.Build(proj); err == nil {
+		if _, _, err := construire(prov, proj); err == nil {
 			t.Errorf("%s : refus attendu", nom)
 		}
 	}
 	// En mode simulé, aucun binaire n'est posé : la version n'est pas cherchée.
 	prov.Simulated = true
 	proj.Spec.Crons = []model.CronJob{cas["version absente"]}
-	if _, _, err := prov.Build(proj); err != nil {
+	if _, _, err := construire(prov, proj); err != nil {
 		t.Errorf("mode simulé : %v", err)
 	}
 }
@@ -474,7 +406,7 @@ func TestSeulLePremierMotDUneCommandeRelativeEstResolu(t *testing.T) {
 	}
 	for commande, attendu := range cas {
 		proj.Spec.Crons = []model.CronJob{{Name: "t", Schedule: "* * * * *", Command: commande}}
-		_, jobs, err := prov.Build(proj)
+		_, jobs, err := construire(prov, proj)
 		if err != nil {
 			t.Fatalf("%q : %v", commande, err)
 		}
@@ -485,7 +417,7 @@ func TestSeulLePremierMotDUneCommandeRelativeEstResolu(t *testing.T) {
 	// « ~ » et « $ » sont au shell : rien à résoudre.
 	for _, commande := range []string{"~/x.sh a", "$HOME/x.sh a"} {
 		proj.Spec.Crons = []model.CronJob{{Name: "t", Schedule: "* * * * *", Command: commande}}
-		_, jobs, err := prov.Build(proj)
+		_, jobs, err := construire(prov, proj)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -504,7 +436,7 @@ func TestUneAffectationDeTetePasseDevantLeVerrou(t *testing.T) {
 	link := filepath.Join(model.BinDir(proj.Spec.Layout.Root), "php")
 	proj.Spec.Crons = []model.CronJob{{Name: "t", Schedule: "* * * * *",
 		Command: "APP_ENV=prod FOO=a/b bin/console app:x --dir=a//b"}}
-	_, jobs, err := prov.Build(proj)
+	_, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +447,7 @@ func TestUneAffectationDeTetePasseDevantLeVerrou(t *testing.T) {
 	}
 	// Une affectation citée n'est pas analysée : elle reste en place.
 	proj.Spec.Crons[0].Command = "FOO='a b' /usr/bin/env"
-	if _, jobs, err = prov.Build(proj); err != nil || !strings.HasSuffix(jobs[0].Command, ".lock FOO='a b' /usr/bin/env") {
+	if _, jobs, err = construire(prov, proj); err != nil || !strings.HasSuffix(jobs[0].Command, ".lock FOO='a b' /usr/bin/env") {
 		t.Errorf("affectation citée : %v %v", jobs, err)
 	}
 }
@@ -536,7 +468,7 @@ func TestUnNomNuHomonymeDUnFichierEstGardeEtSignale(t *testing.T) {
 		{Name: "sauv", Schedule: "0 4 * * *", Command: "backup.sh --dest /srv/x"},
 		{Name: "date", Schedule: "0 4 * * *", Command: "date -Iseconds"},
 	}
-	_, jobs, err := prov.Build(proj)
+	_, jobs, err := construire(prov, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +507,7 @@ func TestUnNomNuHomonymeDUnFichierEstGardeEtSignale(t *testing.T) {
 	if err := os.Symlink("/nulle/part", filepath.Join(www, "backup.sh")); err != nil {
 		t.Fatal(err)
 	}
-	if _, jobs, _ = prov.Build(proj); !strings.Contains(jobs[0].Command, www+"/backup.sh") {
+	if _, jobs, _ = construire(prov, proj); !strings.Contains(jobs[0].Command, www+"/backup.sh") {
 		t.Errorf("un lien homonyme doit être reconnu : %s", jobs[0].Command)
 	}
 }
@@ -621,7 +553,7 @@ func TestUnRepertoireDeTravailNonVerifiableGardeLaResolution(t *testing.T) {
 		}
 		proj.Spec.Crons = []model.CronJob{{Name: "purge", Schedule: "0 3 * * *", Command: "purge.sh --vieux",
 			Workdir: workdir}}
-		_, jobs, err := prov.Build(proj)
+		_, jobs, err := construire(prov, proj)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -637,7 +569,7 @@ func TestUnRepertoireDeTravailNonVerifiableGardeLaResolution(t *testing.T) {
 	// Un répertoire de travail pas encore déployé ne prouve rien non plus.
 	futur := filepath.Join(www, "futur", "app")
 	proj.Spec.Crons[0].Workdir = futur
-	if _, jobs, _ := prov.Build(proj); !strings.HasSuffix(jobs[0].Command, ".lock "+futur+"/purge.sh --vieux") {
+	if _, jobs, _ := construire(prov, proj); !strings.HasSuffix(jobs[0].Command, ".lock "+futur+"/purge.sh --vieux") {
 		t.Errorf("répertoire absent : la résolution d'avant doit être gardée : %s", jobs[0].Command)
 	}
 	if legacy, _ := prov.Legacy(proj); len(legacy) != 1 || !strings.Contains(legacy[0], "répertoire de travail absent") {
@@ -652,7 +584,7 @@ func TestUnRepertoireDeTravailNonVerifiableGardeLaResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	proj.Spec.Crons[0].Workdir = ""
-	if _, jobs, _ := prov.Build(proj); !strings.HasSuffix(jobs[0].Command, ".lock purge.sh --vieux") {
+	if _, jobs, _ := construire(prov, proj); !strings.HasSuffix(jobs[0].Command, ".lock purge.sh --vieux") {
 		t.Errorf("www/ pas encore créé : le nom nu va au PATH : %s", jobs[0].Command)
 	}
 	if err := os.MkdirAll(release, 0o755); err != nil {
@@ -661,14 +593,14 @@ func TestUnRepertoireDeTravailNonVerifiableGardeLaResolution(t *testing.T) {
 	// Seule l'absence de l'entrée dans un répertoire qui existe envoie au PATH.
 	proj.Spec.Crons[0].Workdir = release
 	proj.Spec.Crons[0].Command = "date -Iseconds"
-	if _, jobs, _ := prov.Build(proj); !strings.HasSuffix(jobs[0].Command, ".lock date -Iseconds") {
+	if _, jobs, _ := construire(prov, proj); !strings.HasSuffix(jobs[0].Command, ".lock date -Iseconds") {
 		t.Errorf("entrée absente d'un répertoire existant : %s", jobs[0].Command)
 	}
 }
 
 func TestLEcritureDUneTacheNeRouvrePasCronD(t *testing.T) {
-	// R1-51 : « ogs harden » ferme /etc/cron.d en 0750 ; écrire un fichier de
-	// tâche ne doit pas le rouvrir en 0755.
+	// R1-51 : « ogs harden » ferme /etc/cron.d en 0750 ; poser une tâche ne doit
+	// pas le rouvrir en 0755 — depuis D140, ogs n'y écrit plus rien.
 	prov, proj := fixture(t)
 	dir := filepath.Dir(prov.Path(proj.ID()))
 	if err := os.MkdirAll(dir, 0o750); err != nil {

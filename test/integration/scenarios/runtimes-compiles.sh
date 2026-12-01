@@ -234,11 +234,11 @@ n = re.sub(r'(\n\s+runtime: )"?' + re.escape(os.environ["VERSION"]) + r'"?\n', r
 assert n != s, "version non trouvée dans la déclaration"
 open(chemin, "w").write(n)
 PYV
-# executer_tache lance la commande de la tâche telle que le fichier de tâches
+# executer_tache lance la commande de la tâche telle que son unité (D140)
 # la porte, sous le compte du projet.
 executer_tache() {
     local commande
-    commande=$(grep -o "$racine/[^ ]*/python -c 'import gunicorn, sys; print(sys.prefix)'" /etc/cron.d/ogs-pythontest | head -1)
+    commande=$(grep -ho "$racine/[^ ]*/python -c 'import gunicorn, sys; print(sys.prefix)'" /etc/systemd/system/ogs-pythontest-cron-*.service | head -1)
     [ -n "$commande" ] || { echo "(tâche introuvable)"; return 1; }
     runuser -u pythontest -- bash -c "$commande" 2>&1 | tail -1
 }
@@ -262,10 +262,10 @@ for passage in 1 2; do
 done
 # ~/.venv désigne le venv même de l'ancien .bin/python : la tâche le suit dès
 # le premier apply, et .bin part.
-if ! grep -q "$racine/.venv/bin/python -c" /etc/cron.d/ogs-pythontest ||
+if ! grep -q "$racine/.venv/bin/python -c" /etc/systemd/system/ogs-pythontest-cron-*.service ||
     ! grep -q "$racine/.venv/bin/python -c" /etc/ogs/projects/pythontest.yaml; then
     echo "ÉCHEC : la tâche doit désigner ~/.venv/bin/python"
-    grep python /etc/cron.d/ogs-pythontest
+    grep python /etc/systemd/system/ogs-pythontest-cron-*.service
     exit 1
 fi
 if [ -e "$racine/.bin" ]; then

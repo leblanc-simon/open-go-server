@@ -97,72 +97,7 @@ type job struct {
 	LegacyCause string
 }
 
-// Build calcule le contenu attendu du fichier cron.
-func (p *Provider) Build(proj *model.Project) ([]byte, []job, error) {
-	jobs, err := p.jobs(proj)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(jobs) == 0 {
-		return nil, nil, nil
-	}
-	// Les tâches sont échappées sur une copie, au seul usage du gabarit : « ogs
-	// cron run » passe job.Command à /bin/sh sans intermédiaire, et le shell, lui,
-	// ne défait pas la contre-oblique entre apostrophes — l'essai rendrait alors
-	// un résultat différent de l'exécution réelle. Les chemins de journal
-	// (créés par Plan) doivent eux aussi rester vrais.
-	rendus := make([]job, len(jobs))
-	for i, j := range jobs {
-		rendus[i] = j
-		rendus[i].Command = echapperPourcent(j.Command)
-		rendus[i].Log = echapperPourcent(j.Log)
-	}
-	body, err := p.Templates.Render("cron/project", map[string]any{
-		"User": proj.Spec.User.Name,
-		"Jobs": rendus,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	content := fs.Render(fs.Header{
-		Project:   proj.ID(),
-		Resource:  "cron/" + proj.ID(),
-		Generated: p.now(),
-		Template:  p.Templates.OverridePath("cron/project"),
-	}, body, "#")
-	return content, jobs, nil
-}
-
-// echapperPourcent protège les « % » d'une ligne de cron. Dans un fichier de
-// /etc/cron.d, « % » n'est pas un caractère ordinaire : cron le remplace par un
-// saut de ligne et envoie sur l'entrée standard tout ce qui suit le premier. La
-// commande serait tronquée et la redirection vers logs/, écrite après elle par
-// le gabarit, perdue avec la coupure — la tâche échouerait indéfiniment sans
-// laisser la moindre trace. C'est la même raison qui fait refuser un retour à la
-// ligne dans « command ». Un « % » déjà échappé à la main (l'idiome connu
-// « date +\%F ») est laissé tel quel : le redoubler écrirait « \\% », que cron
-// rendrait comme une contre-oblique suivie d'un saut de ligne.
-func echapperPourcent(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			b.WriteByte('\\')
-			if i+1 < len(s) {
-				i++
-				b.WriteByte(s[i])
-			}
-		case '%':
-			b.WriteString(`\%`)
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return b.String()
-}
-
-// jobs traduit les déclarations en lignes de cron.
+// jobs traduit les déclarations en tâches prêtes à devenir des unités.
 func (p *Provider) jobs(proj *model.Project) ([]job, error) {
 	runDir := p.Paths.ProjectRunDir(proj.ID())
 	logDir := proj.Spec.Layout.LogDir

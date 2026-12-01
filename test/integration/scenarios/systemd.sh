@@ -1,6 +1,6 @@
 #!/bin/bash
 # Éprouve les services systemd et les tâches planifiées sur un système où
-# systemd est réellement PID 1 et où cron tourne. Tout ce qui suit un
+# systemd est réellement PID 1 — les tâches y sont des timers (D140). Tout ce qui suit un
 # « systemctl enable » — instances templatisées, mise à l'échelle, durcissement,
 # délégation par sudo — ne s'éprouve pas autrement.
 set -uo pipefail
@@ -31,8 +31,8 @@ chown shopfr:shopfr /home/shop.fr/www/veille.sh
 chown shopfr:shopfr /home/shop.fr/logs/veille.log
 
 ogs service add shopfr veille --template worker --command "/home/shop.fr/www/veille.sh" --instances 2 >/dev/null
-# La tâche écrit sur sa sortie standard : c'est cron qui la redirige vers le
-# journal pré-créé par ogs. Le répertoire logs/ appartient à root — le projet n'y
+# La tâche écrit sur sa sortie standard : c'est systemd qui la verse dans le
+# journal pré-créé par ogs (StandardOutput=append:). Le répertoire logs/ appartient à root — le projet n'y
 # crée rien, ce qui interdit l'escalade par lien symbolique (D29).
 ogs cron add shopfr horodate --schedule "* * * * *" --command "/bin/date -Iseconds" >/dev/null
 ogs apply shopfr --yes 2>&1 | grep -Ei "unité|instance|tâche|cron|target|⚠|✗" | head -12
@@ -233,7 +233,7 @@ fi
 
 echo
 echo "--- tâche planifiée : exécution immédiate ---"
-cat /etc/cron.d/ogs-shopfr
+systemctl cat ogs-shopfr-cron-horodate.service ogs-shopfr-cron-horodate.timer
 sortie=$(ogs cron run shopfr horodate 2>&1)
 echo "$sortie" | tail -3
 if ! echo "$sortie" | grep -qE "[0-9]{4}-[0-9]{2}-[0-9]{2}T"; then
@@ -248,13 +248,13 @@ if [ "$(stat -c %U /var/log/ogs-projects/shopfr)" != "root" ]; then
     echo "ÉCHEC : le répertoire des journaux doit appartenir à root"
     exit 1
 fi
-# Un nom nu reste au PATH du fichier cron : « date … » devenait <www>/date (D101).
+# Un nom nu reste au PATH de la tâche : « date … » devenait <www>/date (D101).
 ogs cron add shopfr nu --schedule "0 0 1 1 *" --command "date -Iseconds" >/dev/null
 ogs apply shopfr --yes -q >/dev/null 2>&1
 sortie=$(ogs cron run shopfr nu 2>&1)
 if ! echo "$sortie" | grep -qE "[0-9]{4}-[0-9]{2}-[0-9]{2}T"; then
     echo "ÉCHEC : une commande au nom nu doit être cherchée dans le PATH :"
-    grep " nu\|date" /etc/cron.d/ogs-shopfr; echo "$sortie" | tail -3
+    systemctl cat ogs-shopfr-cron-nu.service; echo "$sortie" | tail -3
     exit 1
 fi
 echo "une commande au nom nu passe par le PATH"
@@ -346,7 +346,7 @@ if [ "$(cat /tmp/coupure.rc 2>/dev/null)" != 9 ]; then
     echo "ÉCHEC : le terminal coupé doit faire rendre le code 9 (obtenu « $(cat /tmp/coupure.rc 2>/dev/null) »)"
     exit 1
 fi
-if grep -q coupure /etc/cron.d/ogs-shopfr; then
+if [ -e /etc/systemd/system/ogs-shopfr-cron-coupure.timer ]; then
     echo "ÉCHEC : la modification a été appliquée sans confirmation"
     exit 1
 fi
@@ -354,37 +354,129 @@ echo "terminal coupé : ogs refuse en code 9, rien n'est appliqué"
 ogs cron remove shopfr coupure >/dev/null
 
 echo
-echo "--- tâche planifiée : déclenchement réel par cron ---"
+echo "--- tâche planifiée : déclenchement réel par son timer (D140) ---"
 journal=/var/log/ogs-projects/shopfr/cron-horodate.log
 : > "$journal"
 chown shopfr:shopfr "$journal"
-systemctl restart cron
+# Plus aucun fichier de /etc/cron.d : cron et le timer lanceraient la tâche deux fois.
+if [ -e /etc/cron.d/ogs-shopfr ]; then
+    echo "ÉCHEC : /etc/cron.d/ogs-shopfr ne doit plus exister"
+    exit 1
+fi
+if ! systemctl is-active --quiet ogs-shopfr-cron-horodate.timer ||
+    ! systemctl is-enabled --quiet ogs-shopfr-cron-horodate.timer; then
+    echo "ÉCHEC : le timer de la tâche doit être actif et activé"
+    systemctl status ogs-shopfr-cron-horodate.timer --no-pager | head -8
+    exit 1
+fi
+calendrier=$(systemctl show -p TimersCalendar --value ogs-shopfr-cron-horodate.timer)
+echo "horaire : $calendrier"
+if ! echo "$calendrier" | grep -q "Europe/Paris"; then
+    echo "ÉCHEC : l'horaire doit être lu dans le fuseau Europe/Paris par défaut"
+    exit 1
+fi
 echo "attente de la minute suivante (jusqu'à 70 s)…"
 for _ in $(seq 1 70); do
     [ -s "$journal" ] && break
     sleep 1
 done
 if [ ! -s "$journal" ]; then
-    echo "ÉCHEC : cron n'a pas déclenché la tâche"
-    journalctl -u cron --no-pager -n 15 2>/dev/null | tail -10
+    echo "ÉCHEC : le timer n'a pas déclenché la tâche"
+    journalctl -u ogs-shopfr-cron-horodate.service --no-pager -n 15 2>/dev/null | tail -10
     exit 1
 fi
-echo "cron a déclenché la tâche : $(tail -1 "$journal")"
+echo "le timer a déclenché la tâche : $(tail -1 "$journal")"
 # Et sous l'identité du projet : le fichier ne doit pas avoir changé de main.
 if [ "$(stat -c %U "$journal")" != "shopfr" ]; then
     echo "ÉCHEC : le journal n'appartient plus au projet"
     exit 1
 fi
+# La commande de la tâche porte le fuseau de son horaire.
+ogs cron add shopfr fuseau --schedule "0 0 1 1 *" --command 'date +%Z' >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+: > /var/log/ogs-projects/shopfr/cron-fuseau.log
+systemctl start ogs-shopfr-cron-fuseau.service
+if ! grep -qE "^CES?T$" /var/log/ogs-projects/shopfr/cron-fuseau.log; then
+    echo "ÉCHEC : la tâche doit recevoir TZ=Europe/Paris, et « % » arriver intact au shell :"
+    cat /var/log/ogs-projects/shopfr/cron-fuseau.log
+    exit 1
+fi
+echo "la tâche reçoit le fuseau de son horaire : $(cat /var/log/ogs-projects/shopfr/cron-fuseau.log)"
+ogs cron remove shopfr fuseau >/dev/null
+
+echo
+echo "--- heure 2 refusée hors UTC, admise en UTC (D140) ---"
+ogs cron add shopfr nuit --schedule "30 2 * * *" --command true >/dev/null 2>&1; rc=$?
+if [ "$rc" != 3 ]; then
+    echo "ÉCHEC : une tâche à 02:30 Europe/Paris doit être refusée en code 3 (obtenu $rc)"
+    exit 1
+fi
+ogs cron add shopfr nuit --schedule "30 2 * * *" --timezone UTC --command true >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+if ! systemctl show -p TimersCalendar --value ogs-shopfr-cron-nuit.timer | grep -q "02:30:00 UTC"; then
+    echo "ÉCHEC : en UTC, l'heure 2 est admise et lue en UTC :"
+    systemctl show -p TimersCalendar --value ogs-shopfr-cron-nuit.timer
+    exit 1
+fi
+echo "02:30 refusée en Europe/Paris, admise en UTC"
+
+echo
+echo "--- tâche en échec, tâche désactivée, tâche retirée ---"
+ogs cron add shopfr echec --schedule "0 0 1 1 *" --command false >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+systemctl start ogs-shopfr-cron-echec.service 2>/dev/null
+if ! ogs cron list shopfr | grep echec | grep -q "en échec"; then
+    echo "ÉCHEC : « cron list » doit dire la tâche en échec :"
+    ogs cron list shopfr
+    exit 1
+fi
+# doctor rend 6 sur un avertissement : sous pipefail, le tube prendrait ce code.
+diagnostic=$(ogs doctor 2>&1)
+if ! grep -q "tâche echec : la dernière exécution a échoué" <<<"$diagnostic"; then
+    echo "ÉCHEC : doctor doit nommer la tâche en échec"
+    exit 1
+fi
+# L'apply ne relance jamais une tâche.
+plan=$(ogs plan shopfr 2>&1)
+if grep -q "cron-echec" <<<"$plan"; then
+    echo "ÉCHEC : une tâche en échec n'est pas l'affaire de l'apply :"
+    echo "$plan"
+    exit 1
+fi
+echo "une tâche en échec est dite par cron list et doctor, jamais relancée"
+ogs cron disable shopfr nuit >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+if systemctl is-active --quiet ogs-shopfr-cron-nuit.timer || systemctl is-enabled --quiet ogs-shopfr-cron-nuit.timer; then
+    echo "ÉCHEC : le timer d'une tâche désactivée doit être arrêté et délié"
+    exit 1
+fi
+# Un timer arrêté à la main est redémarré : sans lui, la tâche ne tourne plus.
+systemctl stop ogs-shopfr-cron-horodate.timer
+ogs apply shopfr --yes -q >/dev/null 2>&1
+if ! systemctl is-active --quiet ogs-shopfr-cron-horodate.timer; then
+    echo "ÉCHEC : un timer arrêté doit être redémarré par l'apply (D105)"
+    exit 1
+fi
+ogs cron remove shopfr nuit >/dev/null
+ogs cron remove shopfr echec >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+for f in ogs-shopfr-cron-nuit.timer ogs-shopfr-cron-nuit.service ogs-shopfr-cron-echec.service; do
+    if [ -e "/etc/systemd/system/$f" ]; then
+        echo "ÉCHEC : $f doit partir avec sa tâche"
+        exit 1
+    fi
+done
+systemctl reset-failed 'ogs-shopfr-cron-*' 2>/dev/null || true
+echo "désactivée : timer arrêté ; arrêté à la main : redémarré ; retirée : unités parties"
 
 echo
 echo "--- le verrou empêche-t-il le recouvrement ? ---"
-# La tâche est enveloppée dans flock : deux exécutions concurrentes ne doivent
-# pas se chevaucher.
-if ! grep -q flock /etc/cron.d/ogs-shopfr; then
+# La tâche est enveloppée dans flock : le timer et « ogs cron run » s'excluent.
+if ! grep -q flock /etc/systemd/system/ogs-shopfr-cron-horodate.service; then
     echo "ÉCHEC : la tâche n'est pas enveloppée dans flock"
     exit 1
 fi
-verrou=$(grep -o '\-\-\?[a-z]* [^ ]*ogs-shopfr[^ ]*\.lock' /etc/cron.d/ogs-shopfr | head -1)
+verrou=$(grep -o '\-\-\?[a-z]* [^ ]*ogs/shopfr[^ ]*\.lock' /etc/systemd/system/ogs-shopfr-cron-horodate.service | head -1)
 echo "verrou : ${verrou:-présent}"
 
 echo
@@ -458,7 +550,7 @@ if [ -e /home/shop.fr/.bin ]; then
     echo "ÉCHEC : l'ancien .bin/ est resté"
     exit 1
 fi
-grep -q "/home/shop.fr/.local/bin/php -v" /etc/cron.d/ogs-shopfr || { echo "ÉCHEC : la tâche désigne encore .bin"; grep ancienbin -A1 /etc/cron.d/ogs-shopfr; exit 1; }
+grep -q "/home/shop.fr/.local/bin/php -v" /etc/systemd/system/ogs-shopfr-cron-ancienbin.service || { echo "ÉCHEC : la tâche désigne encore .bin"; grep ExecStart /etc/systemd/system/ogs-shopfr-cron-ancienbin.service; exit 1; }
 grep -q "command: /home/shop.fr/.local/bin/php -v" /etc/ogs/projects/shopfr.yaml || { echo "ÉCHEC : la déclaration n'est pas réécrite"; exit 1; }
 head -1 /etc/ogs/projects/shopfr.yaml | grep -q "commentée" || { echo "ÉCHEC : le commentaire de l'exploitant a disparu"; exit 1; }
 su -s /bin/bash shopfr -c '/home/shop.fr/.local/bin/php -v' >/dev/null || { echo "ÉCHEC : le lien géré ne répond pas"; exit 1; }
@@ -766,14 +858,18 @@ if [ -f /etc/sudoers.d/ogs-shopfr ]; then
     echo "ÉCHEC : la règle sudoers subsiste"
     exit 1
 fi
+if ls /etc/systemd/system/timers.target.wants/ogs-shopfr-* >/dev/null 2>&1; then
+    echo "ÉCHEC : un lien d'activation de timer subsiste"
+    exit 1
+fi
 if pgrep -u shopfr >/dev/null 2>&1; then
     echo "ÉCHEC : des processus du projet tournent encore"
     ps -u shopfr
     exit 1
 fi
-echo "unités, cron, sudoers et processus : tout est parti"
+echo "unités, timers, sudoers et processus : tout est parti"
 
 echo
 echo "RÉSULTAT : systemd accepte les unités templatisées, maintient les instances,"
 echo "           applique le durcissement ; la délégation sudo est bornée au projet ;"
-echo "           cron déclenche la tâche sous la bonne identité."
+echo "           les timers déclenchent les tâches sous la bonne identité, dans leur fuseau."

@@ -5,7 +5,7 @@
 # couper un service qui lisait sa configuration sous une identité non-root. Le
 # scénario vérifie donc l'effet voulu — un utilisateur de projet ne voit plus
 # rien — et l'absence d'effet de bord : le site est toujours servi, PHP lit
-# toujours son php.ini, les clients de bases se connectent toujours, cron
+# toujours son php.ini, les clients de bases se connectent toujours, le timer d'une tâche
 # déclenche toujours.
 set -uo pipefail
 . /scenarios/lib.sh
@@ -213,23 +213,25 @@ if ! systemctl reload apache2 2>&1; then
 fi
 apache2ctl configtest 2>&1 | tail -1
 
-# cron, qui lit /etc/cron.d fermé.
+# Le timer de la tâche (D140), qui relit son unité sous /etc/systemd fermé.
 journal=/home/shop.fr/logs/cron-horodate.log
 : > "$journal"; chown shopfr:shopfr "$journal"
-systemctl restart cron 2>/dev/null || service cron restart >/dev/null 2>&1
+systemctl daemon-reload
 echo "attente de la minute suivante (jusqu'à 70 s)…"
 for _ in $(seq 1 70); do [ -s "$journal" ] && break; sleep 1; done
 if [ ! -s "$journal" ]; then
-    echo "ÉCHEC : cron ne déclenche plus la tâche"
+    echo "ÉCHEC : le timer ne déclenche plus la tâche"
+    journalctl -u ogs-shopfr-cron-horodate.service --no-pager -n 10 2>/dev/null | tail -6
     exit 1
 fi
-echo "cron : a déclenché la tâche ($(tail -1 "$journal"))"
+echo "timer : a déclenché la tâche ($(tail -1 "$journal"))"
 
 echo
 echo "--- écrire une tâche ne rouvre pas /etc/cron.d (D116) ---"
 ogs cron add shopfr rouvre --schedule "0 4 * * *" --command "/bin/true" >/dev/null
 ogs apply shopfr --yes >/dev/null 2>&1 || true
-grep -q "# rouvre" /etc/cron.d/ogs-shopfr || { echo "ÉCHEC : la tâche n'a pas été écrite — l'essai ne prouve rien"; exit 1; }
+[ -e /etc/systemd/system/ogs-shopfr-cron-rouvre.timer ] || { echo "ÉCHEC : la tâche n'a pas été posée — l'essai ne prouve rien"; exit 1; }
+[ -z "$(ls -A /etc/cron.d | grep ogs-)" ] || { echo "ÉCHEC : ogs ne doit plus rien écrire dans /etc/cron.d (D140)"; exit 1; }
 if [ "$(stat -c %a /etc/cron.d)" != 750 ]; then
     echo "ÉCHEC : /etc/cron.d rouvert en $(stat -c %a /etc/cron.d) par l'écriture d'une tâche"
     exit 1

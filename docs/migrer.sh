@@ -1791,7 +1791,7 @@ retour_projet() {
     if ((arretee == 0)); then
         erreur "$id : la cible n'a pas été désactivée — ses crons peuvent tourner en même temps que ceux de la source :"
         erreur "en corriger la cause puis « ogs apply $id » (crons et services y sont marqués enabled: false),"
-        erreur "ou retirer /etc/cron.d/ogs-$id de la cible"
+        erreur "ou arrêter ses timers : systemctl stop 'ogs-$id-cron-*.timer'"
         CIBLES_NON_ARRETEES+=("$id")
     fi
 }

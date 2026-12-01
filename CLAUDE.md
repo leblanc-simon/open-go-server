@@ -174,7 +174,7 @@ renouvellement des certificats n'était jamais activé.
 
 `internal/naming` dérive du host un identifiant unique (`shop.fr` → `shopfr`, ≤ 28 caractères + `prep` en
 préproduction) qui nomme l'utilisateur Linux, son groupe, les bases, le vhost AMQP, le pool PHP, le vhost
-web, les unités systemd et le fichier cron. `internal/validate` contrôle la cohérence d'un projet et
+web, les unités systemd et les timers de ses tâches. `internal/validate` contrôle la cohérence d'un projet et
 l'unicité dans le parc — **toujours le parc entier** (`App.checkFleetUniqueness`, D94), jamais les seuls
 projets visés : `apply blogfr` ou `plan -f` comparaient le projet à lui-même, et un domaine ou une base d'un
 voisin entraient sans un mot. Seuls y comptent les conflits qui touchent un projet visé
@@ -509,9 +509,18 @@ Ils ont tous coûté un défaut réel ; les tests unitaires ne les voyaient pas.
   `ogs-ufw-rollback.timer` —, et relancer une cible tire tous ses `Wants=` : un abandon la démarre sous
   `--job-mode=ignore-requirements`, sans quoi un worker arrêté par l'exploitant repartait. Seul un vrai
   systemd le montre (scénario `systemd`).
-- **`project delete` coupe le site avant l'archive** (D114) : vhosts, pools et cron quittent le disque
-  avant le dump, gardés en mémoire pour l'archive et pour l'abandon, qui les rend avant le point de
+- **`project delete` coupe le site avant l'archive** (D114) : vhosts et pools quittent le disque, les timers
+  des tâches sont arrêtés et déliés (D140) avant le dump, gardés en mémoire pour l'archive et pour l'abandon, qui les rend avant le point de
   non-retour. Une étape ajoutée entre la coupure et ce point doit passer par `abandon`.
+- **Une tâche planifiée est une paire d'unités systemd** (D140), `ogs-<id>-cron-<nom>.service` et
+  `.timer` ; `/etc/cron.d` n'est plus écrit. L'horaire est lu dans `Europe/Paris` (`cron.timezone`) quand la
+  machine est en UTC : au passage à l'heure d'été, systemd **saute sans un mot** une échéance entre 02:00 et
+  03:00, d'où le refus de l'heure 2 au plan du projet (code 3) — jamais au chargement. La commande passe par
+  `cron.ExecStart`, qui neutralise `\`, `"`, `$` et `%` : systemd n'est pas un shell et développe `$VAR`
+  et `%x` dans `ExecStart=`. Le nom de la tâche est échappé comme par `systemd-escape` (`site create` tire des
+  noms accentués des commandes). Aucun timer ne démarre tant que `/etc/cron.d/ogs-<id>` subsiste : une tâche
+  ne doit jamais tourner deux fois. Le substitut `systemctl` des conteneurs ne sait rien d'un timer : seuls
+  les scénarios sous vrai systemd l'éprouvent.
 - Une unité **modifiée** exige un redémarrage : `daemon-reload` relit la définition, il ne relance rien.
   L'intention `systemd:restart-target:<id>` s'en charge, et l'attente de disponibilité la vide avant
   d'attendre.

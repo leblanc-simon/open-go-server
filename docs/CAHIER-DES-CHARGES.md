@@ -222,7 +222,7 @@ Décisions arbitrées et figées pour la v1. Toute remise en cause est une évol
 | D137 | Consommateurs arrêtés avec le broker local | Le plan global écrit **`/etc/systemd/system/ogs-amqp.service`** (ressource `unit/broker-hook`, `unit.Provider.BrokerHookPlan`) dès que l'unité `rabbitmq-server.service` est installée sur la machine (`/etc`, `/lib` ou `/usr/lib/systemd/system` ; le critère est le fichier, non l'état), et l'active (`enable --now`) : `Type=oneshot`, `RemainAfterExit=yes`, `ExecStart=ogs amqp start --quiet`, `ExecStop=ogs amqp stop --quiet`, `After=` et `PartOf=rabbitmq-server.service`, `WantedBy=rabbitmq-server.service`, `SuccessExitStatus=0 6`, délais de 5 min. L'arrêt du broker — `systemctl stop`, ou le `restart` d'apt à une mise à jour — arrête d'abord l'unité, donc les consommateurs (D136), pendant que le broker répond encore ; son démarrage la tire, après lui. Le broker désinstallé (ou distant), l'unité part sous les cinq états avec son lien et le répertoire `.wants` vide ; un fichier de ce nom sans la marque d'ogs n'est ni réécrit sans `--force` ni retiré. Désactivée, elle est signalée au plan (étape non bloquante, code 6) et jamais réactivée (D105) ; inactive alors que le broker tourne, `doctor` le dit, l'apply ne la démarre pas. Étapes non bloquantes du plan global | Une mise à jour de RabbitMQ par apt laissait les workers boucler sur un broker absent jusqu'à épuiser `StartLimitBurst` — `failed`, relancés au seul apply suivant (D121). **Pourquoi une unité plutôt qu'un hook apt** (`DPkg::Pre-Invoke`) : il tournerait à chaque opération apt, sans rapport avec le broker, et ne verrait ni un `systemctl restart` à la main ni un redémarrage. **Pourquoi pas `PartOf=rabbitmq-server.service` dans les unités des workers** : il propage l'arrêt mais jamais le démarrage, et n'acquitte pas le `failed` d'un worker qui rend 1 sur SIGTERM (D121). **Pourquoi ne pas la démarrer à l'apply** : `systemctl stop ogs-amqp` est un arrêt voulu des consommateurs. **Contreparties** : un démarrage du broker relance tous les consommateurs activés, y compris un worker arrêté par `service stop` ; l'activation lance une fois `ogs amqp start` ; un broker en conteneur ou sur une autre machine n'est pas couvert |
 | D138 | Type d'application Java | **`kind: java`** : runtime `java` (code de port **6**, plage 26xxx), JDK installé **par SDKMAN** dans le home (`~/.sdkman/candidates/java/<version>/bin/java`, version au sens de SDKMAN, distribution comprise : `21.0.13.1+2-tem`), sous l'identité du projet, `rcupdate=false` (aucun `.bashrc` touché) et `ci=true` (aucune question) ; lien géré `~/.local/bin/java` (D30, D70). L'unité lance **`~/.local/bin/java $JAVA_OPTS -jar <entrypoint>`** (`app.jar` par défaut, relatif à `www/`), `$JAVA_OPTS` développé par systemd — aucun mot s'il est vide —, réglable par `spec.app.env` ou le fichier d'environnement (D75). Écoute **sur un port** par défaut, comme Go : `PORT`, `HOST`, `LISTEN_ADDR`, et **`SERVER_PORT`/`SERVER_ADDRESS`**, que Spring Boot lit sans configuration. Configuration non recopiée par `site clone` : `.env*` et `application*.{properties,yml,yaml}`, à la racine de `www/` et sous `config/`. `.sdkman` rejoint le squelette d'ogs (D95). La version rapportée se lit dans le premier mot numérique de `--version` (`openjdk 21.0.5 …`) | Une application JVM passait par `custom`, sans runtime géré ni lien : chaque montée de JDK réécrivait la commande à la main. **Pourquoi SDKMAN** : c'est le gestionnaire par utilisateur de l'écosystème, comme nvm, rbenv et pyenv (D35) ; le JDK de la distribution est commun à la machine. **Pourquoi `java -jar`** : c'est la forme que produisent Spring Boot, Quarkus (uber-jar) et Micronaut ; tout autre lancement relève de `custom`. **Prérequis** : `curl`, `zip` et `unzip`, que l'installateur de SDKMAN exige — leur absence fait échouer l'étape non critique en le nommant |
 | D139 | Alias de version Java, résolu à la création | Pour `kind: java`, `--runtime` accepte **`<majeure>`** ou **`<majeure>-<distribution>`** (`21`, `21-tem`, `17-zulu`), Temurin (`tem`) à défaut de distribution ; un identifiant de SDKMAN porte toujours un point, un alias jamais. L'alias est résolu **une fois**, par la commande qui écrit la version — `site create`, `project create`, `runtime install` —, en lisant `https://api.sdkman.io/2/candidates/java/<plateforme>/versions/all` (`linuxx64`, `linuxarm64` d'après l'architecture ; mandataire de l'environnement suivi, réponse bornée à 1 Mio) : le plus récent identifiant de forme `<majeure>.<n…>[+<n…>]-<distribution>`, comparé composant par composant, le build départageant — variantes (`-fx`, `-crac`) et préversions (`+ea.25`) n'en sont jamais. La sortie l'annonce (`java 21-tem → 21.0.13.1+2-tem`) et la déclaration ne reçoit que **l'identifiant exact**. **Refusé pour la famille GraalVM** (`graal`, `graalce`, `mandrel`, `nik`, code 3) : l'identifiant complet est exigé. Une majeure ou une distribution sans version publiée : code 3, en nommant les distributions de cette majeure ; l'API injoignable ou illisible : code 5, en demandant l'identifiant complet. Un alias écrit à la main dans la déclaration est **refusé au plan et à l'apply du projet visé** (`checkFleetUniqueness`, code 3), avec la commande `ogs runtime install <id> <alias>` — jamais au chargement. Les autres runtimes ne passent pas par SDKMAN : leur version reste telle quelle | `sdk install java 21` échoue, et le chemin du binaire attendu (`candidates/java/<version>`) n'existerait jamais : il fallait lire la liste de SDKMAN à la main. **Pourquoi à la création et non à l'apply** : résolu à chaque plan, l'alias changerait de JDK, et redémarrerait l'application (D123), à chaque version publiée, et rendrait le plan dépendant du réseau ; la montée de version reste un geste, `runtime install`. **Pourquoi ogs lit l'API lui-même** : SDKMAN vit dans le home de chaque projet (D35, D138), que la création n'a pas encore. **Pourquoi `versions/all`** : une liste d'identifiants séparés par des virgules, quand `versions/list` rend un tableau mis en forme pour un terminal. **Pourquoi refuser GraalVM** : ces distributions sont numérotées d'après GraalVM, non d'après Java — `25.6.5.1-graal` côtoie `25.0.5.1-graal`, `23.1.0.0-mandrel` sert Java 21 — : une majeure n'y désigne pas une version de Java. Tests : `TestUnAliasJavaDésigneLaDernièreVersionDeSaMajeure`, `TestLAliasEstRefuséPourLaFamilleGraalVM`, `TestLAliasJavaEstRésoluÀLaCréation`, `TestUnAliasDansLaDéclarationEstRefuséAuPlan` ; scénario `runtimes` (`--runtime 21-tem`) |
-| D140 | Tâches planifiées : timers systemd, fuseau `Europe/Paris`, heure 2 refusée (**décidé, non livré** ; révise D12 et D98) | (1) **Chaque tâche de `spec.crons` devient une paire d'unités**, `ogs-<id>-cron-<nom>.service` et `.timer`, à la place de la ligne de `/etc/cron.d/ogs-<id>`. **La déclaration ne change pas** : `schedule` garde ses cinq champs, qu'ogs traduit en `OnCalendar` — deux lignes quand jour du mois et jour de semaine sont tous deux restreints, cron en faisant un OU et systemd un ET. (2) **Fuseau** : `cron.timezone` de config.yaml, **`Europe/Paris` si absent**, surchargé par `spec.crons[].timezone` ; il suffixe chaque `OnCalendar`. Le défaut est **vivant**, comme `php.pool` (D103) : rien n'en est recopié dans une déclaration. Le service reçoit `Environment=TZ=<fuseau>` : `date` dans un script dit l'heure de l'horaire ; PHP garde son `date.timezone`. (3) **Heure 2 refusée** : dans un fuseau autre qu'UTC, un `schedule` dont le champ heure **nomme** 2 — valeur, liste ou plage (`2`, `1-3`, `0,2,4`) — est refusé ; `*` et `*/n` restent admis. Le refus tombe à `ogs cron add` et **au plan du projet visé** (code 3), jamais au chargement du parc ; `doctor` nomme les tâches concernées, et ce contrôle est **livré avant la migration**. (4) **Exécution** : `ExecStart=/bin/sh -c` — `$` doublé, `%` doublé (D117) —, `AccuracySec=1s`, journal par `StandardOutput=append:` dans le fichier de D71, `cd` et `flock` gardés (D98) : `ogs cron run` et le timer s'excluent. `lock: false` reste accepté et le plan le dit **sans effet** : systemd ne relance jamais un service encore actif. (5) **Migration** : le premier apply pose les unités et retire `/etc/cron.d/ogs-<id>` par `removal.File` ; **aucun timer n'est activé tant que ce fichier subsiste** — retouché à la main, il ne part que sous `--force`. Le plan annonce, tâche par tâche, l'ancienne heure (fuseau de la machine) et la nouvelle. (6) **Cycle de vie** : les timers sont retenus à la restauration avec les services (D113), arrêtés et désactivés à la coupure de `project delete` puis rendus à l'abandon (D114), reconnus à leur en-tête (D76), leur activation observée (D105) | Le cron de Debian ne connaît qu'un fuseau, celui de la machine, et le parc est en UTC : « 3 h » y voulait dire 4 h ou 5 h à Paris selon la saison. Changer le fuseau de la machine décalerait aussi `NOW()` d'un MariaDB en `time_zone=SYSTEM` et l'horodatage de tous les journaux ; `OnCalendar` porte le fuseau tâche par tâche. Les timers donnent en outre la dernière issue et la prochaine échéance de chaque tâche, un état `failed` lisible par `doctor`, et une exécution manuelle par la même unité. **Pourquoi refuser l'heure 2** (mesuré sous systemd 255, `systemd-analyze calendar --base-time`) : au passage à l'heure d'été, une tâche fixée à 02:30 est **sautée sans un mot**, l'échéance suivante étant celle du lendemain ; au retour à l'heure d'hiver elle ne tourne qu'à la première des deux 02:30. **Pourquoi admettre `*` et `*/n`** : `*/5 * * * *` tombe forcément dans la fenêtre, et `0 */2 * * *` est trop courant pour être refusé ; une tâche périodique perd une occurrence au printemps (`*/2` passe de 00:00 à 04:00) et connaît une heure sans exécution à l'automne. **Pourquoi un défaut vivant** : figer `timezone: UTC` dans les déclarations existantes laissait un parc mixte et réécrivait chaque déclaration. **Pourquoi le code 3 au plan, non une étape non critique** : la tâche écartée ne tournerait plus du tout sous un apply en code 6 ; le précédent est le `php:` invalide de D98. **Contreparties** : au premier apply, chaque tâche est réinterprétée en heure de Paris et part **une à deux heures plus tôt** qu'en UTC ; une tâche déclarée à l'heure 2, sans danger en UTC, fait refuser le plan de son projet jusqu'à son déplacement ; à la fin d'une tâche systemd tue tout son cgroup, un processus laissé en arrière-plan compris ; aucune session PAM, donc ni `limits.conf` ni `/etc/environment` ; deux unités par tâche au lieu d'un fichier par projet ; le substitut `systemctl` des conteneurs ne sait pas activer un timer, les scénarios passent par le vrai systemd |
+| D140 | Tâches planifiées : timers systemd, fuseau `Europe/Paris`, heure 2 refusée (**livré** ; révise D12 et D98) | (1) **Chaque tâche de `spec.crons` devient une paire d'unités**, `ogs-<id>-cron-<nom>.service` et `.timer`, à la place de la ligne de `/etc/cron.d/ogs-<id>`. **La déclaration ne change pas** : `schedule` garde ses cinq champs, qu'ogs traduit en `OnCalendar` — deux lignes quand jour du mois et jour de semaine sont tous deux restreints, cron en faisant un OU et systemd un ET. (2) **Fuseau** : `cron.timezone` de config.yaml, **`Europe/Paris` si absent**, surchargé par `spec.crons[].timezone` ; il suffixe chaque `OnCalendar`. Le défaut est **vivant**, comme `php.pool` (D103) : rien n'en est recopié dans une déclaration. Le service reçoit `Environment=TZ=<fuseau>` : `date` dans un script dit l'heure de l'horaire ; PHP garde son `date.timezone`. (3) **Heure 2 refusée** : dans un fuseau autre qu'UTC, un `schedule` dont le champ heure **nomme** 2 — valeur, liste ou plage (`2`, `1-3`, `0,2,4`) — est refusé ; `*` et `*/n` restent admis. Le refus tombe à `ogs cron add` et **au plan du projet visé** (code 3), jamais au chargement du parc ; `doctor` nomme les tâches concernées, et ce contrôle est **livré avant la migration**. (4) **Exécution** : `ExecStart=/bin/sh -c` — `$` doublé, `%` doublé (D117) —, `AccuracySec=1s`, journal par `StandardOutput=append:` dans le fichier de D71, `cd` et `flock` gardés (D98) : `ogs cron run` et le timer s'excluent. `lock: false` reste accepté et le plan le dit **sans effet** : systemd ne relance jamais un service encore actif. (5) **Migration** : le premier apply pose les unités et retire `/etc/cron.d/ogs-<id>` par `removal.File` ; **aucun timer n'est activé tant que ce fichier subsiste** — retouché à la main, il ne part que sous `--force`. Le plan annonce, tâche par tâche, l'ancienne heure (fuseau de la machine) et la nouvelle. (6) **Cycle de vie** : les timers sont retenus à la restauration avec les services (D113), arrêtés et désactivés à la coupure de `project delete` puis rendus à l'abandon (D114), reconnus à leur en-tête (D76), leur activation observée (D105). (7) **Nom des unités** : le nom de la tâche y est échappé comme par `systemd-escape` (`tâche` → `t\xc3\xa2che`) — refuser un nom valide sous cron rendait le code 3 à des déclarations qui tournaient, `site create` tirant le nom de la commande, accents compris | Le cron de Debian ne connaît qu'un fuseau, celui de la machine, et le parc est en UTC : « 3 h » y voulait dire 4 h ou 5 h à Paris selon la saison. Changer le fuseau de la machine décalerait aussi `NOW()` d'un MariaDB en `time_zone=SYSTEM` et l'horodatage de tous les journaux ; `OnCalendar` porte le fuseau tâche par tâche. Les timers donnent en outre la dernière issue et la prochaine échéance de chaque tâche, un état `failed` lisible par `doctor`, et une exécution manuelle par la même unité. **Pourquoi refuser l'heure 2** (mesuré sous systemd 255, `systemd-analyze calendar --base-time`) : au passage à l'heure d'été, une tâche fixée à 02:30 est **sautée sans un mot**, l'échéance suivante étant celle du lendemain ; au retour à l'heure d'hiver elle ne tourne qu'à la première des deux 02:30. **Pourquoi admettre `*` et `*/n`** : `*/5 * * * *` tombe forcément dans la fenêtre, et `0 */2 * * *` est trop courant pour être refusé ; une tâche périodique perd une occurrence au printemps (`*/2` passe de 00:00 à 04:00) et connaît une heure sans exécution à l'automne. **Pourquoi un défaut vivant** : figer `timezone: UTC` dans les déclarations existantes laissait un parc mixte et réécrivait chaque déclaration. **Pourquoi le code 3 au plan, non une étape non critique** : la tâche écartée ne tournerait plus du tout sous un apply en code 6 ; le précédent est le `php:` invalide de D98. **Contreparties** : au premier apply, chaque tâche est réinterprétée en heure de Paris et part **une à deux heures plus tôt** qu'en UTC ; une tâche déclarée à l'heure 2, sans danger en UTC, fait refuser le plan de son projet jusqu'à son déplacement ; à la fin d'une tâche systemd tue tout son cgroup, un processus laissé en arrière-plan compris ; aucune session PAM, donc ni `limits.conf` ni `/etc/environment` ; deux unités par tâche au lieu d'un fichier par projet ; le substitut `systemctl` des conteneurs ne sait pas activer un timer, les scénarios passent par le vrai systemd |
 | D141 | Point d'écoute référencé dans `spec.app.env` | Une valeur de **`spec.app.env`** peut référencer le point d'écoute qu'ogs attribue : **`${PORT}`, `${HOST}`, `${LISTEN_ADDR}`** en mode port, **`${SOCKET_PATH}`** en mode socket, développés **par ogs au rendu de l'unité** (`app.expandEndpoint`), pour tout type supervisé. La déclaration n'est pas réécrite : elle garde la référence, et l'unité suit le port si l'attribution change. Toute autre référence (`${AUTRE}`) reste telle quelle. Une variable que le mode d'écoute ne fournit pas — `${PORT}` sous un socket — fait **échouer le plan du projet**, jamais le chargement du parc. Une variable du point d'écoute déclarée dans `env` reste remplacée par celle d'ogs, comme avant | Une application qui lit son port sous un nom à elle — `MB_JETTY_PORT` pour Metabase — ne recevait que `PORT` et `SERVER_PORT` : elle écoutait sur son port par défaut, que le vhost ne relaie pas, et il fallait recopier à la main le port lu dans l'unité écrite. **Pourquoi ogs et non systemd** : `Environment=` ne développe aucune variable, seul `ExecStart` le fait, et la commande d'un type autre que `custom` n'est pas déclarable. **Pourquoi refuser plutôt que rendre vide** : une variable vide ferait démarrer l'application sur son port par défaut, l'attente de disponibilité échouant sans nommer la cause. **Contrepartie** : une valeur qui portait littéralement `${PORT}` est désormais développée — elle l'était déjà par systemd là où elle passait par `ExecStart` (`$JAVA_OPTS`). Le fichier d'environnement (D75), qu'ogs n'écrit pas, n'est pas concerné |
 
 ---
@@ -2424,60 +2424,81 @@ Règles :
 
 ### 7.8 Tâches planifiées
 
-> **D140, décidé et non livré**, remplace ce fichier par une paire d'unités systemd par tâche, fixe le
-> fuseau à `Europe/Paris` par défaut et refuse l'heure 2. Ce qui suit décrit l'état livré.
-
-Un unique fichier par projet, entièrement régénéré à chaque apply :
+Chaque tâche de `spec.crons` est une paire d'unités systemd (D140) — `/etc/cron.d` n'est plus employé :
 
 ```
-# Généré par ogs — NE PAS MODIFIER À LA MAIN
-# projet: shopfr  empreinte: sha256:…  généré: 2026-08-23T14:30:11Z
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-MAILTO=""
+# /etc/systemd/system/ogs-shopfr-cron-scheduler.service
+[Service]
+Type=oneshot
+User=shopfr
+Group=shopfr
+Environment=TZ=Europe/Paris
+Environment=SHELL=/bin/sh
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/sh -c "cd '/home/shop.fr/www' && /usr/bin/flock -n /run/ogs/shopfr/scheduler.lock /home/shop.fr/.local/bin/php /home/shop.fr/www/bin/console schedule:run"
+StandardOutput=append:/var/log/ogs-projects/shopfr/cron-scheduler.log
+StandardError=inherit
+TimeoutStartSec=infinity
 
-# scheduler
-* * * * * shopfr cd '/home/shop.fr/www' && /usr/bin/flock -n /run/ogs/shopfr/scheduler.lock \
-  /home/shop.fr/.local/bin/php /home/shop.fr/www/bin/console schedule:run \
-  >> /var/log/ogs-projects/shopfr/cron-scheduler.log 2>&1
+# /etc/systemd/system/ogs-shopfr-cron-scheduler.timer
+[Timer]
+OnCalendar=*-*-* *:*:00 Europe/Paris
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
 ```
 
 Règles :
 
+- **Horaire** : `schedule` garde ses cinq champs, traduits en `OnCalendar` (`cron.OnCalendar`) — deux lignes
+  quand jour du mois et jour de semaine sont tous deux restreints, cron en faisant un OU et systemd un ET ;
+  un champ qui commence par `*` ne compte pas pour restreint. La traduction est éprouvée contre
+  `systemd-analyze calendar` (40 échéances par horaire, §16.3).
+- **Fuseau** : `spec.crons[].timezone`, sinon `cron.timezone` de config.yaml, sinon `Europe/Paris` ;
+  défaut vivant, jamais recopié dans une déclaration. Un fuseau inconnu de la base tz de la machine fait
+  refuser le plan du projet (code 3) et `ogs cron add`.
+- **Heure 2** : hors UTC, un champ heure qui nomme 2 (valeur, liste, plage) est refusé au plan du projet et à
+  `ogs cron add` (code 3), jamais au chargement ; `doctor` le nomme. `*` et `*/n` restent admis.
+- **Citation** : la commande passe par `cron.ExecStart` — `\`, `"`, `$` et `%` neutralisés, `\%` de cron
+  ramené à `%` —, de sorte que `/bin/sh` reçoive la commande à l'octet près (vérifié sur systemd 257).
 - **Interpréteur** : `/home/<host>/.local/bin/php`, jamais un binaire versionné (§7.5), sauf version fixée
-  par la tâche (D98). Une bascule de version PHP ne réécrit donc aucun fichier cron.
-- **Anti-recouvrement** : `flock -n` par défaut, désactivable par tâche. Les verrous vivent dans
-  `/run/ogs/<id>/`, répertoire propre au projet (`0710 <id>:<id>`, §7.8) créé par `/etc/tmpfiles.d/ogs.conf`
+  par la tâche (D98). Une bascule de version PHP ne réécrit donc aucune unité.
+- **Anti-recouvrement** : `flock -n` par défaut ; il exclut le timer et `ogs cron run`. Les verrous vivent
+  dans `/run/ogs/<id>/`, répertoire propre au projet (`0710 <id>:<id>`) créé par `/etc/tmpfiles.d/ogs.conf`
   afin de survivre au redémarrage. C'est aussi là que vivent les sockets des applications non-PHP
-  (§7.11), ce qui donne un seul répertoire d'exécution par projet, inscriptible par lui seul.
-- **Identité** : exécution sous l'utilisateur du projet.
-- **Répertoire de travail** (D98) : la ligne commence par `cd '<workdir>' &&`, `www/` par défaut. Seul le
+  (§7.11). `lock: false` reste accepté, et le plan le dit sans effet : systemd ne relance jamais un service
+  encore actif.
+- **Identité** : `User=` du projet ; aucune session PAM.
+- **Répertoire de travail** (D98) : la commande commence par `cd '<workdir>' &&`, `www/` par défaut. Seul le
   premier mot est résolu (D101), et seulement s'il désigne un chemin relatif (`scripts/x.sh`, `./x`) ; les
-  arguments sont rendus à l'identique — la ligne entière passait par `filepath.Join`, qui réduisait `//` dans
-  une URL et résolvait `a/../b` jusqu'à emporter le nom de la commande. Un nom nu (`curl`) reste au `PATH`
-  du fichier, sauf s'il désigne une entrée du répertoire de travail (relue sans suivre de lien) : il y est
-  alors résolu par compatibilité — `backup.sh` lançait `www/backup.sh` —, et une étape non critique
-  (code 6) comme `doctor` proposent `./backup.sh`. Seule l'absence établie envoie au `PATH` : un répertoire
-  de travail qui ne se vérifie pas — un composant lié, comme le `current` de Deployer ou de Capistrano, un
-  accès refusé, un répertoire pas encore déployé (`www/futur/app`) — garde la résolution, signalée de même
-  avec sa cause ; seul `www/`, que l'apply crée vide, vaut absence avant d'exister. Un premier mot qui commence par `~` ou porte `$` est
-  laissé au shell. Les affectations de tête sans guillemet (`APP_ENV=prod bin/console …`) sont placées
-  **devant** `flock`, qui exécute une commande et non une ligne de shell, et la commande qui les suit est
-  traitée comme sans elles ; une affectation citée reste en place (§20).
+  arguments sont rendus à l'identique. Un nom nu (`curl`) reste au `PATH`, sauf s'il désigne une entrée du
+  répertoire de travail (relue sans suivre de lien) : il y est alors résolu par compatibilité, et une étape
+  non critique (code 6) comme `doctor` proposent `./backup.sh`. Seule l'absence établie envoie au `PATH` ;
+  un répertoire de travail qui ne se vérifie pas garde la résolution, signalée avec sa cause. Un premier mot
+  qui commence par `~` ou porte `$` est laissé au shell. Les affectations de tête sans guillemet
+  (`APP_ENV=prod bin/console …`) sont placées **devant** `flock` ; une affectation citée reste en place (§20).
 - **Version fixée** (D98) : `php: "8.4"` fait invoquer `/usr/bin/php8.4` au lieu du lien, pour
-  `bin/console …` comme pour `php …` ; sur toute autre commande, le plan du projet échoue. Une version fixée
-  ne suit pas `php switch`.
-- **Journalisation** : sortie redirigée vers `cron-<nom>.log` du répertoire des journaux du projet
-  (§14.5), fichier **pré-créé par `ogs`** avec propriétaire `<id>:<id>` et mode 0640 dans un répertoire
-  appartenant à root — la tâche peut écrire dans le fichier, jamais le remplacer. `spec.crons[].log` n'est
-  qu'un **nom de fichier** : un chemin ferait pré-créer par root un fichier au nom du projet n'importe où
-  (D71).
-- **Validation** : l'expression cron est vérifiée à la saisie, avec affichage des trois prochaines
-  occurrences pour confirmation.
-- **Désactivation** : `enabled: false` commente la ligne sans la supprimer, ce qui conserve l'historique et
-  permet une réactivation immédiate.
-- `ogs cron run <id> <nom>` exécute la tâche immédiatement, sous la bonne identité et avec le même verrou,
-  pour tester sans attendre l'échéance.
+  `bin/console …` comme pour `php …` ; sur toute autre commande, le plan du projet échoue.
+- **Journalisation** : `StandardOutput=append:` vers `cron-<nom>.log` du répertoire des journaux du projet
+  (§14.5), fichier **pré-créé par `ogs`** (`<id>:<id>`, 0640) dans un répertoire appartenant à root. systemd
+  l'ouvre en root avant le changement d'identité : c'est cette chaîne entièrement root (D71) qui empêche
+  l'utilisateur d'y substituer un lien. `spec.crons[].log` n'est qu'un **nom de fichier**.
+- **Unités gérées** : en-tête `cron/service/<nom>` et `cron/timer/<nom>`, cinq états, retrait par
+  `removal.File` (D76) ; le timer d'une tâche retirée est arrêté et délié avant, son service n'est pas
+  interrompu. Un nom de tâche est échappé comme par `systemd-escape`.
+- **Activation observée** (D105) : timer lié dans `timers.target.wants` et démarré (le démarrage avant le
+  lien, D121), redémarré s'il est arrêté, relancé quand son horaire est réécrit. Une tâche en échec n'est
+  jamais relancée par l'apply : `ogs cron list` et `doctor` le disent.
+- **Désactivation** : `enabled: false` garde les unités, timer arrêté et délié ; `ogs cron run` l'exécute
+  toujours.
+- **Migration** : le premier apply retire `/etc/cron.d/ogs-<id>` par `removal.File` avant toute activation ;
+  aucun timer ne démarre tant qu'il subsiste (activation non critique, code 6, qui nomme le fichier). Le
+  plan annonce le décalage, mesuré en hiver et en été.
+- **Cycle de vie** : la restauration retient unités et timers jusqu'au contenu (D113) ; `project delete`
+  arrête timers et exécutions en cours à la coupure, délie les timers, et un abandon les rétablit (D114).
+- `ogs cron run <id> <nom>` exécute la commande du service, sous la même identité, avec le même verrou et le
+  même fuseau, pour tester sans attendre l'échéance.
 
 ### 7.9 Services systemd
 

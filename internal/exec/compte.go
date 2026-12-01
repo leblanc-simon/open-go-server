@@ -9,8 +9,8 @@ import (
 )
 
 // UserPath est le PATH d'une commande lancée sous l'identité d'un compte :
-// celui des tâches planifiées d'ogs (template cron/project.tmpl), pour que
-// « ogs cron run » rende ce que cron rendra.
+// celui des tâches planifiées d'ogs (template systemd/cron.service.tmpl), pour
+// que « ogs cron run » rende ce que le timer rendra.
 const UserPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // account est ce qu'exec retient d'un compte pour lancer une commande sous son

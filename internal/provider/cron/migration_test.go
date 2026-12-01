@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"leblanc.io/open-go-server/internal/engine"
+	"leblanc.io/open-go-server/internal/fs"
 	"leblanc.io/open-go-server/internal/model"
 )
 
@@ -18,10 +19,16 @@ import (
 // ancienFichier pose le fichier cron qu'écrivait ogs avant D140.
 func ancienFichier(t *testing.T, prov *Provider, proj *model.Project) string {
 	t.Helper()
-	content, _, err := prov.Build(proj)
+	jobs, err := prov.jobs(proj)
 	if err != nil {
 		t.Fatal(err)
 	}
+	body := "SHELL=/bin/sh\nMAILTO=\"\"\n"
+	for _, j := range jobs {
+		body += j.Schedule + " " + proj.Spec.User.Name + " " + j.Command + " >> " + j.Log + " 2>&1\n"
+	}
+	content := fs.Render(fs.Header{Project: proj.ID(), Resource: "cron/" + proj.ID(), Generated: prov.now()},
+		[]byte(body), "#")
 	path := prov.Path(proj.ID())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)

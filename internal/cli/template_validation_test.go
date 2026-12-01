@@ -13,7 +13,7 @@ func TestTemplateExtractNePrometQueLaValidationQuiExiste(t *testing.T) {
 	h.mustRun("init")
 	cas := map[string]string{
 		"telegraf/ogs.conf":       "aucun outil",
-		"cron/project":            "aucun outil",
+		"systemd/cron.timer":      "systemd-analyze verify",
 		"systemd/worker.service":  "systemd-analyze verify",
 		"logrotate/ogs.conf":      "logrotate -d",
 		"fail2ban/ogs.conf":       "fail2ban-client -t",
