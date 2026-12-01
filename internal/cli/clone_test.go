@@ -279,7 +279,7 @@ func TestLeCloneNommeLaDeclarationQuIlReprend(t *testing.T) {
 		t.Errorf("répertoire de travail de la tâche du clone : %q", got)
 	}
 	aucunFichierNePorte(t, h.path("etc", "php"), password)
-	aucunFichierNePorte(t, h.path("etc", "cron.d"), password)
+	aucunFichierNePorte(t, h.path("etc", "systemd", "system"), password)
 	aucunFichierNePorte(t, h.path("etc", "ogs", "projects", "shopfrprep.yaml"), password)
 	// La source, elle, garde sa déclaration : le clone n'a touché aucune de ses
 	// tables.
@@ -323,8 +323,9 @@ func TestLeCloneRepartTachesEtServicesDesactives(t *testing.T) {
 	if !isEnabled(source.Spec.Crons[0].Enabled) || !isEnabled(source.Spec.Services[0].Enabled) {
 		t.Error("les tâches et services de la production doivent rester actifs")
 	}
-	if cron := h.read(t, filepath.Join("etc", "cron.d", "ogs-shopfrprep")); strings.Contains(cron, "\n* * * * *") {
-		t.Errorf("la tâche de la préproduction ne doit pas être planifiée :\n%s", cron)
+	if _, err := os.Lstat(h.path("etc", "systemd", "system", "timers.target.wants",
+		"ogs-shopfrprep-cron-schedule-run.timer")); !os.IsNotExist(err) {
+		t.Errorf("la tâche de la préproduction ne doit pas être planifiée : %v", err)
 	}
 	contientTout(t, out, "tâche        schedule-run (* * * * *, désactivée)",
 		"service      messenger-async (symfony-messenger, 2 instance(s), désactivé)",

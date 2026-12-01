@@ -7,8 +7,8 @@ import (
 	"leblanc.io/open-go-server/internal/model"
 )
 
-// Le contrôle de l'heure 2 est livré avant le passage aux timers (D140) : il
-// nomme chaque tâche que le plan refusera, dans le fuseau qui sera le sien.
+// doctor nomme chaque tâche que le plan de son projet refuse (D140), dans le
+// fuseau qui est le sien.
 func TestDoctorNommeLesTachesALHeureDeux(t *testing.T) {
 	proj := func(id string, crons ...model.CronJob) *model.Project {
 		p := &model.Project{}
@@ -32,21 +32,15 @@ func TestDoctorNommeLesTachesALHeureDeux(t *testing.T) {
 			model.CronJob{Name: "toutes", Schedule: "*/5 * * * *"},
 			model.CronJob{Name: "utc", Schedule: "30 2 * * *", Timezone: "UTC"},
 			model.CronJob{Name: "faux", Schedule: "0 4 * * *", Timezone: "Europe/Atlantide"}))
-	var avert, echecs []string
+	var echecs []string
 	for _, l := range got {
-		switch l.status {
-		case "avertissement":
-			avert = append(avert, l.detail)
-		case "échec":
-			echecs = append(echecs, l.detail)
-		default:
+		if l.status != "échec" {
 			t.Errorf("ligne inattendue : %+v", l)
 		}
+		echecs = append(echecs, l.detail)
 	}
-	if len(avert) != 2 || !strings.Contains(avert[0], "tâche purge") || !strings.Contains(avert[1], "tâche stats") {
-		t.Errorf("avertissements : %q", avert)
-	}
-	if len(echecs) != 1 || !strings.Contains(echecs[0], "Europe/Atlantide") {
+	if len(echecs) != 3 || !strings.Contains(echecs[0], "tâche purge") || !strings.Contains(echecs[1], "tâche stats") ||
+		!strings.Contains(echecs[2], "Europe/Atlantide") {
 		t.Errorf("échecs : %q", echecs)
 	}
 

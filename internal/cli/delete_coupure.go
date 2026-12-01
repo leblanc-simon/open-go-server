@@ -26,6 +26,8 @@ type siteCut struct {
 	versions []string
 	// web dit qu'un vhost est parti : le serveur web est à recharger.
 	web bool
+	// timers nomme les timers de tâche arrêtés (D140), qu'un abandon redémarre.
+	timers []string
 }
 
 // cutFile est un fichier retiré par la coupure, tel qu'il était.
@@ -55,7 +57,7 @@ func (c *siteCut) lookup(path string) *cutFile {
 // servent le site — vhosts et leurs liens, pools, fichier cron —, et les
 // versions de PHP de ces pools. Ce que la suppression laisse en place
 // (projectFiles) n'est jamais coupé : ogs ne l'a pas écrit pour ce projet.
-func (a *App) siteFiles(provs *providers, p *model.Project, removing []string) (web, pools map[string]string, cronFile string) {
+func (a *App) siteFiles(provs *providers, p *model.Project, removing []string) (web, pools map[string]string, cronFiles []string) {
 	set := map[string]bool{}
 	for _, f := range removing {
 		set[f] = true
@@ -89,9 +91,16 @@ func (a *App) siteFiles(provs *providers, p *model.Project, removing []string) (
 		}
 	}
 	if path := filepath.Join(a.Paths.CronDir(), cron.FileName(p.ID())); set[path] {
-		cronFile = path
+		cronFiles = append(cronFiles, path)
 	}
-	return web, pools, cronFile
+	// Les liens d'activation des timers (D140) : les timers sont arrêtés et
+	// désactivés le temps de l'archive, leurs unités restent jusqu'au retrait.
+	for _, f := range removing {
+		if provs.Cron.IsTimerLink(f) {
+			cronFiles = append(cronFiles, f)
+		}
+	}
+	return web, pools, cronFiles
 }
 
 // cutSite coupe le site avant l'archive : les tâches d'abord, puis les vhosts —
@@ -103,12 +112,9 @@ func (a *App) siteFiles(provs *providers, p *model.Project, removing []string) (
 // qu'auparavant, et l'étape 4 rechargera de nouveau.
 func (a *App) cutSite(ctx context.Context, provs *providers, p *model.Project, removing []string,
 	warn func(format string, args ...any)) (*siteCut, error) {
-	web, pools, cronFile := a.siteFiles(provs, p, removing)
+	web, pools, cronFiles := a.siteFiles(provs, p, removing)
 	cut := &siteCut{}
-	var order []string
-	if cronFile != "" {
-		order = append(order, cronFile)
-	}
+	order := append([]string{}, cronFiles...)
 	// Les liens d'activation avant les fichiers qu'ils désignent : removing suit
 	// l'ordre de generatedFiles, qui les place ainsi.
 	for _, f := range removing {
@@ -120,6 +126,14 @@ func (a *App) cutSite(ctx context.Context, provs *providers, p *model.Project, r
 		if _, ok := pools[f]; ok {
 			order = append(order, f)
 		}
+	}
+	// Les timers des tâches s'arrêtent avec le site, et les exécutions en cours
+	// avec eux : une tâche qui écrit en base pendant le dump le rendrait
+	// incohérent, et son processus ferait refuser userdel.
+	timers, err := provs.Cron.StopTasks(ctx, p)
+	cut.timers = timers
+	if err != nil {
+		warn("arrêt des tâches planifiées de %s : %v", p.ID(), err)
 	}
 	if len(order) == 0 {
 		return cut, nil
@@ -161,7 +175,7 @@ func (a *App) cutSite(ctx context.Context, provs *providers, p *model.Project, r
 // qu'on n'a pas pu rendre est nommé — « ogs apply <id> » le réécrit.
 func (a *App) restoreSite(ctx context.Context, provs *providers, p *model.Project, cut *siteCut,
 	warn func(format string, args ...any)) {
-	if cut == nil || len(cut.files) == 0 {
+	if cut == nil || len(cut.files) == 0 && len(cut.timers) == 0 {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -176,6 +190,11 @@ func (a *App) restoreSite(ctx context.Context, provs *providers, p *model.Projec
 		}
 	}
 	a.reloadCut(ctx, provs, p, cut, warn, "rétablissement du site")
+	// Les liens rendus, les timers repartent.
+	if err := provs.Cron.StartTimers(ctx, cut.timers); err != nil {
+		failed = true
+		a.warnf("⚠ redémarrage des timers de %s : %v\n", p.ID(), err)
+	}
 	if failed {
 		a.warnf("⚠ le site de %s n'est pas entièrement rétabli — « ogs apply %s » réécrit ce qui manque\n",
 			p.ID(), p.ID())

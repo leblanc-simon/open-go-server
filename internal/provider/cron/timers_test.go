@@ -181,8 +181,6 @@ func TestLePlanRefuseCeQueLesTimersNePeuventPorter(t *testing.T) {
 	}{
 		{"heure 2", model.CronJob{Name: "purge", Schedule: "30 2 * * *"}, "", "02:00 et 03:00"},
 		{"plage", model.CronJob{Name: "purge", Schedule: "0 1-3 * * *"}, "", "02:00 et 03:00"},
-		{"arobase", model.CronJob{Name: "a@b", Schedule: "0 4 * * *"}, "", "nom d'unité"},
-		{"plus", model.CronJob{Name: "a+b", Schedule: "0 4 * * *"}, "", "nom d'unité"},
 		{"fuseau", model.CronJob{Name: "a", Schedule: "0 4 * * *", Timezone: "Europe/Atlantide"}, "", "Atlantide"},
 		{"fuseau du parc", model.CronJob{Name: "a", Schedule: "0 4 * * *"}, "Mars/Olympus", "cron.timezone"},
 	}
@@ -350,8 +348,30 @@ func TestLockFalseEstSignaleSansEffet(t *testing.T) {
 	prov, proj := fixture(t)
 	off := false
 	proj.Spec.Crons = []model.CronJob{{Name: "purge", Schedule: "0 4 * * *", Command: "/bin/true", Lock: &off}}
-	s := etapeTimer(planTimers(t, prov, proj), "cron/lock/purge")
-	if s == nil || s.Mutates() || !strings.Contains(s.Summary, "sans effet") {
+	s := etapeTimer(planTimers(t, prov, proj), "cron/service/purge")
+	if s == nil || !strings.Contains(s.Summary, "« lock: false » sans effet") {
 		t.Errorf("signalement attendu : %+v", s)
+	}
+}
+
+// Un nom valide sous cron mais refusé dans un nom d'unité est échappé, jamais
+// refusé : « site create » tire le nom d'une tâche de sa commande.
+func TestLeNomDUneTacheEstEchappeDansLeNomDesUnites(t *testing.T) {
+	for name, want := range map[string]string{
+		"purge-1_a:b": "ogs-shopfr-cron-purge-1_a:b.timer",
+		"tâche":       `ogs-shopfr-cron-t\xc3\xa2che.timer`,
+		"a@b":         `ogs-shopfr-cron-a\x40b.timer`,
+		"a+b":         `ogs-shopfr-cron-a\x2bb.timer`,
+	} {
+		if got := TimerUnit("shopfr", name); got != want {
+			t.Errorf("%s : %s, attendu %s", name, got, want)
+		}
+	}
+	prov, proj := fixture(t)
+	proj.Spec.Crons = []model.CronJob{{Name: "tâche", Schedule: "0 4 * * *", Command: "/bin/true"}}
+	appliqueTimers(t, prov, proj)
+	lireUnite(t, prov, `ogs-shopfr-cron-t\xc3\xa2che.service`)
+	if _, err := os.Lstat(filepath.Join(prov.Paths.SystemdDir(), "timers.target.wants", `ogs-shopfr-cron-t\xc3\xa2che.timer`)); err != nil {
+		t.Error(err)
 	}
 }

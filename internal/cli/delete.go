@@ -607,11 +607,15 @@ func (a *App) generatedFiles(provs *providers, p *model.Project) []string {
 	files := []string{
 		a.Paths.SudoersFile(p.ID()),
 		filepath.Join(a.Paths.CronDir(), cron.FileName(p.ID())),
+	}
+	// Les unités des tâches planifiées (D140), leurs liens d'activation d'abord.
+	files = append(files, provs.Cron.GeneratedFiles(p)...)
+	files = append(files,
 		// Le lien d'activation d'abord : laissé derrière, il fait subsister dans
 		// systemd une référence à une unité introuvable.
 		filepath.Join(a.Paths.SystemdDir(), "multi-user.target.wants", unit.TargetName(p.ID())),
 		filepath.Join(a.Paths.SystemdDir(), unit.TargetName(p.ID())),
-	}
+	)
 	for _, svc := range p.Spec.Services {
 		files = append(files, filepath.Join(a.Paths.SystemdDir(), unit.ServiceName(p.ID(), svc.Name)))
 	}

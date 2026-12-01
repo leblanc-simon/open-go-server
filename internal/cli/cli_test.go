@@ -2404,22 +2404,30 @@ func TestCronAndServiceLifecycle(t *testing.T) {
 	h.mustRun("service", "add", "shopfr", "messenger-async", "--transport", "async", "--instances", "3")
 	h.mustRun("apply", "shopfr", "--yes")
 
-	// Le fichier cron : verrou, identité, interpréteur par le lien, journal.
-	cronFile := h.read(t, filepath.Join("etc", "cron.d", "ogs-shopfr"))
+	// La tâche devient une paire d'unités (D140) : verrou, identité,
+	// interpréteur par le lien, journal, fuseau.
+	service := h.tache(t, "shopfr", "scheduler", "service")
 	for _, want := range []string{
-		"0 3 * * * shopfr cd '" + filepath.Join(h.prefix, "home", "shop.fr", "www") + "' && /usr/bin/flock -n",
+		"ExecStart=/bin/sh -c \"cd '" + filepath.Join(h.prefix, "home", "shop.fr", "www") + "' && /usr/bin/flock -n",
 		filepath.Join("run", "ogs", "shopfr", "scheduler.lock"),
 		filepath.Join(".local", "bin", "php"),
 		filepath.Join("www", "bin", "console"),
-		"cron-scheduler.log 2>&1",
-		`MAILTO=""`,
+		"cron-scheduler.log\n",
+		"User=shopfr",
+		"Environment=TZ=Europe/Paris",
 	} {
-		if !strings.Contains(cronFile, want) {
-			t.Errorf("fichier cron incomplet, %q absent :\n%s", want, cronFile)
+		if !strings.Contains(service, want) {
+			t.Errorf("service de la tâche incomplet, %q absent :\n%s", want, service)
 		}
 	}
-	if strings.Contains(cronFile, "/usr/bin/php8") {
-		t.Error("aucune version de PHP ne doit être figée dans un cron")
+	if strings.Contains(service, "/usr/bin/php8") {
+		t.Error("aucune version de PHP ne doit être figée dans une tâche")
+	}
+	if timer := h.tache(t, "shopfr", "scheduler", "timer"); !strings.Contains(timer, "OnCalendar=*-*-* 3:0:00 Europe/Paris") {
+		t.Errorf("horaire du timer :\n%s", timer)
+	}
+	if _, err := os.Stat(h.path("etc", "cron.d", "ogs-shopfr")); !os.IsNotExist(err) {
+		t.Errorf("plus aucun fichier dans /etc/cron.d : %v", err)
 	}
 	// Le journal est pré-créé : logs/ appartient à root, la tâche ne pourrait pas
 	// le créer elle-même.
@@ -2444,26 +2452,54 @@ func TestCronAndServiceLifecycle(t *testing.T) {
 	}
 }
 
-func TestCronDisableKeepsTraceInFile(t *testing.T) {
+// Une tâche désactivée garde ses unités, son timer arrêté et délié (D140).
+func TestCronDisableGardeLesUnitesSansActiverLeTimer(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun("init")
 	h.mustRun("project", "create", "shop.fr", "--kind", "static")
 	h.mustRun("cron", "add", "shopfr", "nettoyage",
 		"--schedule", "0 4 * * *", "--command", "/usr/bin/find /tmp -delete")
 	h.mustRun("apply", "shopfr", "--yes")
+	link := h.path("etc", "systemd", "system", "timers.target.wants", "ogs-shopfr-cron-nettoyage.timer")
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("timer non activé : %v", err)
+	}
 	h.mustRun("cron", "disable", "shopfr", "nettoyage")
 	h.mustRun("apply", "shopfr", "--yes")
-	cronFile := h.read(t, filepath.Join("etc", "cron.d", "ogs-shopfr"))
-	if !strings.Contains(cronFile, "# nettoyage (désactivée)") {
-		t.Errorf("la désactivation doit rester lisible :\n%s", cronFile)
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("le timer d'une tâche désactivée doit être délié : %v", err)
 	}
-	if !strings.Contains(cronFile, "# 0 4 * * * shopfr") {
-		t.Errorf("la ligne doit être commentée, pas supprimée :\n%s", cronFile)
-	}
+	h.tache(t, "shopfr", "nettoyage", "service")
+	h.tache(t, "shopfr", "nettoyage", "timer")
 	list := h.mustRun("cron", "list", "shopfr")
 	if !strings.Contains(list, "désactivée") {
 		t.Errorf("l'état doit apparaître dans la liste :\n%s", list)
 	}
+}
+
+// taches lit, mis bout à bout, les services de toutes les tâches d'un projet
+// (D140).
+func (h *harness) taches(t *testing.T, id string) string {
+	t.Helper()
+	paths, err := filepath.Glob(h.path("etc", "systemd", "system", "ogs-"+id+"-cron-*.service"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("aucune tâche pour %s (%v)", id, err)
+	}
+	var b strings.Builder
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(data)
+	}
+	return b.String()
+}
+
+// tache lit l'unité d'une tâche planifiée (« service » ou « timer », D140).
+func (h *harness) tache(t *testing.T, id, name, kind string) string {
+	t.Helper()
+	return h.read(t, filepath.Join("etc", "systemd", "system", "ogs-"+id+"-cron-"+name+"."+kind))
 }
 
 func TestCronRejectsInvalidExpression(t *testing.T) {
@@ -2665,7 +2701,8 @@ func TestSiteCreateAssemblesEverything(t *testing.T) {
 		filepath.Join("etc", "php", "8.5", "fpm", "pool.d", "shopfr.conf"),
 		filepath.Join("etc", "apache2", "sites-available", "shopfr.conf"),
 		filepath.Join("etc", "apache2", "sites-available", "shopfr_redirect.conf"),
-		filepath.Join("etc", "cron.d", "ogs-shopfr"),
+		filepath.Join("etc", "systemd", "system", "ogs-shopfr-cron-schedule-run.service"),
+		filepath.Join("etc", "systemd", "system", "ogs-shopfr-cron-schedule-run.timer"),
 		filepath.Join("etc", "systemd", "system", "ogs-shopfr.target"),
 		filepath.Join("etc", "sudoers.d", "ogs-shopfr"),
 		filepath.Join("var", "lib", "ogs", "acme", "certificates", "shopfr", "fullchain.pem"),
@@ -2706,12 +2743,17 @@ func TestSiteCreateCronOptionSplitsOnFirstColon(t *testing.T) {
 	h.mustRun("init")
 	h.mustRun("site", "create", "shop.fr", "--kind", "static",
 		"--cron", "*/5 * * * *:bin/console app:sync --force", "--yes")
-	cronFile := h.read(t, filepath.Join("etc", "cron.d", "ogs-shopfr"))
-	if !strings.Contains(cronFile, "*/5 * * * * shopfr") {
-		t.Errorf("expression mal découpée :\n%s", cronFile)
+	services, _ := filepath.Glob(h.path("etc", "systemd", "system", "ogs-shopfr-cron-*.service"))
+	if len(services) != 1 {
+		t.Fatalf("une tâche attendue : %v", services)
 	}
-	if !strings.Contains(cronFile, "app:sync --force") {
-		t.Errorf("commande tronquée :\n%s", cronFile)
+	service, _ := os.ReadFile(services[0])
+	timer, _ := os.ReadFile(strings.TrimSuffix(services[0], ".service") + ".timer")
+	if !strings.Contains(string(timer), "OnCalendar=*-*-* *:0/5:00 Europe/Paris") {
+		t.Errorf("expression mal découpée :\n%s", timer)
+	}
+	if !strings.Contains(string(service), "app:sync --force") {
+		t.Errorf("commande tronquée :\n%s", service)
 	}
 }
 
@@ -4561,7 +4603,7 @@ func TestMigrationDesLiensVersLocalBin(t *testing.T) {
 	if target, err := os.Readlink(filepath.Join(home, ".local", "bin", "php")); err != nil || target == "" {
 		t.Errorf("le lien php doit vivre dans .local/bin : %q (%v)", target, err)
 	}
-	cron := h.read(t, "etc/cron.d/ogs-shopfr")
+	cron := h.taches(t, "shopfr")
 	if strings.Contains(cron, "/.bin/") || !strings.Contains(cron, "/.local/bin/php") {
 		t.Errorf("la tâche doit désigner le nouveau lien :\n%s", cron)
 	}

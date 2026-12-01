@@ -58,7 +58,7 @@ func TestLaMigrationReecritLesCommandesQuiDesignentLAncienBin(t *testing.T) {
 	}
 
 	h.mustRun("apply", "shopfr", "--yes")
-	cron := h.read(t, "etc/cron.d/ogs-shopfr")
+	cron := h.taches(t, "shopfr")
 	if strings.Contains(cron, "/.bin/") || !strings.Contains(cron, home+"/.local/bin/php www/scripts/export.php") {
 		t.Errorf("la tâche doit désigner ~/.local/bin/php :\n%s", cron)
 	}
@@ -119,8 +119,8 @@ func TestUnBinDeLUtilisateurNEstNiRetireNiReecrit(t *testing.T) {
 			t.Errorf("le lien %s de l'utilisateur doit rester : %v", name, err)
 		}
 	}
-	if !strings.Contains(h.read(t, "etc/cron.d/ogs-shopfr"), home+"/.bin/php") {
-		t.Errorf("la tâche doit garder le lien de l'utilisateur :\n%s", h.read(t, "etc/cron.d/ogs-shopfr"))
+	if !strings.Contains(h.taches(t, "shopfr"), home+"/.bin/php") {
+		t.Errorf("la tâche doit garder le lien de l'utilisateur :\n%s", h.taches(t, "shopfr"))
 	}
 	if after, _ := os.ReadFile(decl); string(after) != string(before) {
 		t.Error("la déclaration ne doit pas être réécrite")

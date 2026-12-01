@@ -232,11 +232,11 @@ func cronLegacyChecks(provs *providers, projects []*model.Project, add func(name
 	}
 }
 
-// cronScheduleChecks nomme, avant le passage des tâches planifiées aux timers
-// systemd (D140), ce que ce passage refusera : un fuseau inconnu — celui de
-// config.yaml ou celui d'une tâche —, et une tâche fixée entre 02:00 et 03:00
-// dans un fuseau qui change d'heure. Le plan du projet les refusera en code 3 :
-// l'exploitant doit pouvoir les déplacer avant.
+// cronScheduleChecks nomme ce que le plan d'un projet refuse en code 3 depuis le
+// passage des tâches planifiées aux timers systemd (D140) : un fuseau inconnu —
+// celui de config.yaml ou celui d'une tâche —, et une tâche fixée entre 02:00
+// et 03:00 dans un fuseau qui change d'heure. Le refus ne tombe qu'au plan du
+// projet visé : doctor les nomme tous.
 func cronScheduleChecks(fallback string, projects []*model.Project, add func(name, status, detail, fix string)) {
 	const nom = "tâches planifiées"
 	if err := cron.TimezoneProblem(fallback); err != nil {
@@ -257,8 +257,8 @@ func cronScheduleChecks(fallback string, projects []*model.Project, add func(nam
 			}
 			if err := cron.DSTProblem(c.Schedule, tz); err != nil {
 				problems++
-				add(nom, "avertissement", fmt.Sprintf("projet %s, tâche %s : %v — le plan du projet la "+
-					"refusera au passage aux timers systemd (D140)", p.ID(), c.Name, err),
+				add(nom, "échec", fmt.Sprintf("projet %s, tâche %s : %v — le plan du projet la refuse (D140)",
+					p.ID(), c.Name, err),
 					"déplacer l'horaire hors de l'heure 2 (« ogs cron » ou spec.crons dans "+p.ID()+".yaml)")
 			}
 		}

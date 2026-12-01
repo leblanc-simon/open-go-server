@@ -312,7 +312,7 @@ func TestUnNomNuDeCronResoluParCompatibiliteEstSignale(t *testing.T) {
 	if err := os.WriteFile(h.path("home", "shop.fr", "www", "backup.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.mustRun("cron", "add", "shopfr", "sauv", "--schedule", "0 2 * * *", "--command", "backup.sh --dest /srv/x")
+	h.mustRun("cron", "add", "shopfr", "sauv", "--schedule", "0 4 * * *", "--command", "backup.sh --dest /srv/x")
 	out, code := h.run("apply", "shopfr", "--yes")
 	if code != CodePartial || strings.Count(out, "écrire « ./backup.sh »") != 1 {
 		t.Errorf("apply : code %d, 6 attendu avec une seule fois « ./backup.sh » :\n%s", code, out)

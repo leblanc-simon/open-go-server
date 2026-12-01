@@ -7,6 +7,7 @@ import (
 
 	"leblanc.io/open-go-server/internal/archive"
 	"leblanc.io/open-go-server/internal/exec"
+	"leblanc.io/open-go-server/internal/provider/cron"
 )
 
 // R1-58 (D113) : les sauvegardes étaient rangées sous « dumps/<nom>.sql », sans
@@ -78,8 +79,8 @@ func TestLaRestaurationDemarreLesServicesApresLeContenu(t *testing.T) {
 	out := h.mustRunPartial("project", "restore", h.derniereArchive(t), "--yes")
 	contenu := strings.Index(out, "fichier(s) restauré(s)")
 	démarrage := strings.Index(out, "✓ activation et démarrage de ogs-shopfr-messenger-async@1")
-	tâches := strings.LastIndex(out, "✓ tâches planifiées")
-	if contenu < 0 || démarrage < 0 {
+	tâches := strings.Index(out, "ogs-shopfr-cron-purge")
+	if contenu < 0 || démarrage < 0 || tâches < 0 {
 		t.Fatalf("extraction et démarrage attendus :\n%s", out)
 	}
 	if démarrage < contenu {
@@ -88,7 +89,7 @@ func TestLaRestaurationDemarreLesServicesApresLeContenu(t *testing.T) {
 	if strings.Count(out, "✓ activation et démarrage de ogs-shopfr-messenger-async@1") != 1 {
 		t.Errorf("l'instance ne doit être démarrée qu'une fois :\n%s", out)
 	}
-	if tâches >= 0 && tâches < contenu {
+	if tâches < contenu {
 		t.Errorf("DÉFAUT : les tâches planifiées sont posées avant le contenu :\n%s", out)
 	}
 }
@@ -127,8 +128,8 @@ func TestUneRestaurationInachevéeSeReprend(t *testing.T) {
 	// Une tâche planifiée que ogs n'a pas écrite occupe la place de celle du
 	// projet : seul l'apply final la pose (D113), il échoue — le contenu est
 	// rendu, la restauration est inachevée et se reprend.
-	tâches := h.path("etc", "cron.d", "ogs-shopfr")
-	déposer(t, tâches, "# tâches de l'administrateur\n")
+	tâches := h.path("etc", "systemd", "system", cron.TimerUnit("shopfr", "tâche"))
+	déposer(t, tâches, "[Timer]\nOnCalendar=daily\n")
 	out, code = h.run("project", "restore", archivePath, "--yes")
 	if code == CodeOK || code == CodePartial {
 		t.Fatalf("l'apply final devait échouer (code %d) :\n%s", code, out)

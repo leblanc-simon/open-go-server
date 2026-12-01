@@ -23,7 +23,8 @@ func siteServi(t *testing.T, h *harness) []string {
 		h.path("etc", "apache2", "sites-available", "shopfr.conf"),
 		h.path("etc", "apache2", "sites-enabled", "shopfr.conf"),
 		h.path("etc", "php", "8.5", "fpm", "pool.d", "shopfr.conf"),
-		h.path("etc", "cron.d", "ogs-shopfr"),
+		// Le timer de la tâche est délié le temps de l'archive (D140).
+		h.path("etc", "systemd", "system", "timers.target.wants", "ogs-shopfr-cron-horodate.timer"),
 	}
 	for _, c := range chemins {
 		if _, err := os.Lstat(c); err != nil {
@@ -68,7 +69,7 @@ func TestSuppressionCoupeLeSiteAvantLArchive(t *testing.T) {
 	if len(archives) != 1 {
 		t.Fatalf("une archive attendue : %v", archives)
 	}
-	for _, nom := range []string{"config/shopfr.conf", "config/ogs-shopfr"} {
+	for _, nom := range []string{"config/shopfr.conf", "config/ogs-shopfr-cron-horodate.service", "config/ogs-shopfr-cron-horodate.timer"} {
 		if data, err := archive.ReadFile(archives[0], nom); err != nil || len(data) == 0 {
 			t.Errorf("l'archive doit porter %s : %q (%v)", nom, data, err)
 		}

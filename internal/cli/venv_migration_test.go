@@ -55,7 +55,7 @@ func TestLaTachePythonEstReecriteVersLeVenv(t *testing.T) {
 	if !strings.Contains(string(got), root+"/.venv/bin/python manage.py") || strings.Contains(string(got), ".local/bin/python") {
 		t.Errorf("la tâche doit désigner ~/.venv/bin/python :\n%s", got)
 	}
-	if cron := h.read(t, "etc/cron.d/ogs-pyfr"); !strings.Contains(cron, root+"/.venv/bin/python manage.py") {
+	if cron := h.taches(t, "pyfr"); !strings.Contains(cron, root+"/.venv/bin/python manage.py") {
 		t.Errorf("le fichier de tâches doit suivre :\n%s", cron)
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".bin")); !os.IsNotExist(err) {

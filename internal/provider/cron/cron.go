@@ -421,102 +421,64 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Plan calcule les étapes du fichier cron et des fichiers de journal.
-func (p *Provider) Plan(_ context.Context, proj *model.Project) ([]*engine.Step, error) {
-	content, jobs, err := p.Build(proj)
+// Plan calcule les étapes des tâches planifiées : une paire d'unités systemd par
+// tâche (D140), et le retrait de l'ancien fichier de /etc/cron.d.
+//
+// La bascule se fait dans un même apply : le fichier part par removal.File,
+// sous les cinq états, avant toute activation de timer. Aucun timer n'est
+// démarré tant qu'il subsiste — retouché à la main, il ne part que sous
+// --force ; étranger à ogs, jamais — : une tâche ne doit jamais tourner deux
+// fois, par cron et par son timer. L'activation retenue est non critique
+// (code 6) et nomme le fichier.
+func (p *Provider) Plan(ctx context.Context, proj *model.Project) ([]*engine.Step, error) {
+	obs, err := p.ObserveTimers(ctx, proj)
 	if err != nil {
 		return nil, err
 	}
 	path := p.Path(proj.ID())
-	if len(jobs) == 0 {
-		// Aucune tâche : le fichier ne doit pas subsister — sauf s'il porte le
-		// travail de quelqu'un. Une ligne ajoutée à la main par l'exploitant y
-		// était refusée à l'écriture et partait pourtant au retrait de la
-		// dernière tâche, sans --force ni copie.
+	_, statErr := os.Lstat(path)
+	migrating := statErr == nil
+	steps, err := p.planTimers(ctx, proj, obs, migrating)
+	if err != nil {
+		return nil, err
+	}
+	if migrating {
 		s, err := removal.File{
 			Resource: "cron/" + proj.ID(),
-			Summary:  "fichier cron devenu inutile",
+			Summary:  "ancien fichier cron, remplacé par les timers systemd (D140)",
 			Path:     path,
 			Project:  proj.ID(),
 			Force:    p.Force,
 			Backups:  p.Paths.BackupsDir(),
 			Now:      p.now,
 		}.Step()
-		if err != nil || s == nil {
+		if err != nil {
 			return nil, err
 		}
-		return []*engine.Step{s}, nil
+		if s != nil {
+			steps = append(steps, s)
+		}
 	}
+	for _, s := range steps {
+		if strings.HasPrefix(s.Resource, "cron/activation/") && (s.Action == engine.Create || s.Action == engine.Update) {
+			p.guardLegacy(s, path)
+		}
+	}
+	sortTimerSteps(steps)
+	return steps, nil
+}
 
-	// Les fichiers de journal sont créés par ogs, avec le propriétaire attendu :
-	// le répertoire des journaux appartient à root (D71), donc la tâche ne
-	// pourrait pas les créer elle-même.
-	steps := p.logSteps(proj, jobs)
-
-	state, err := fs.Inspect(path, content)
-	if err != nil {
-		return nil, err
-	}
-	resource := "cron/" + proj.ID()
-	summary := fmt.Sprintf("tâches planifiées (%s)", describeJobs(jobs))
-	forced := false
-	switch state {
-	case fs.StateCurrent:
-		steps = append(steps, engine.NewStep(resource, engine.NoOp, summary))
-		return append(steps, legacySteps(jobs)...), nil
-	case fs.StateHandEdited, fs.StateForeign:
-		if !p.Force {
-			steps = append(steps, refusStep(resource, summary, path, p.Paths.BackupsDir(), state))
-			return append(steps, legacySteps(jobs)...), nil
+// guardLegacy retient l'activation d'un timer tant que le fichier de
+// /etc/cron.d subsiste : relu à l'application, après l'étape qui le retire.
+func (p *Provider) guardLegacy(s *engine.Step, path string) {
+	apply := s.Apply
+	s.Apply = func(ctx context.Context) error {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("timer non démarré : %s subsiste, et la tâche y tourne encore sous cron — "+
+				"retouché à la main, il ne part que sous --force ; non écrit par ogs, il est à retirer à la main", path)
 		}
-		// --force : l'étape redevient une mise à jour ordinaire, annoncée comme
-		// telle par « plan » avant qu'« apply » ne l'exécute. La sauvegarde, elle,
-		// n'a lieu qu'à l'application : « plan » et « diff » n'écrivent rien.
-		forced = true
-		state = fs.StateOutdated
-		summary += " — écrasement forcé (sauvegarde dans " + p.Paths.BackupsDir() + ")"
+		return apply(ctx)
 	}
-	action := engine.Create
-	if state == fs.StateOutdated {
-		action = engine.Update
-	}
-	s := engine.NewStep(resource, action, summary)
-	s.Diff = func() (string, error) {
-		current, err := os.ReadFile(path)
-		if err != nil {
-			return "nouveau fichier " + path, nil
-		}
-		return fs.UnifiedDiff(string(current), string(content), path), nil
-	}
-	var previous []byte
-	s.Apply = func(context.Context) error {
-		if data, err := os.ReadFile(path); err == nil {
-			previous = data
-		}
-		if forced {
-			// Écraser le travail d'un exploitant sans en garder trace rend
-			// l'opération irréversible : la sauvegarde précède l'écriture.
-			if _, err := fs.BackupTo(path, p.Paths.BackupsDir(), p.now()); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-		// /etc/cron.d est à la machine, et « ogs harden » le ferme en 0750 (D56) :
-		// le créer s'il manque, jamais le rouvrir (D116).
-		if err := fs.EnsureSharedDir(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		// 0644 root:root : cron refuse un fichier de /etc/cron.d inscriptible par
-		// un autre que root.
-		return fs.WriteAtomic(path, content, 0o644, fs.KeepOwner)
-	}
-	s.Compensate = func(context.Context) error {
-		if previous == nil {
-			return os.Remove(path)
-		}
-		return fs.WriteAtomic(path, previous, 0o644, fs.KeepOwner)
-	}
-	steps = append(steps, s)
-	return append(steps, legacySteps(jobs)...), nil
 }
 
 // legacySteps signale, par une étape non critique (code 6), chaque tâche dont un
@@ -557,21 +519,6 @@ func (p *Provider) createLog(proj *model.Project, path string) error {
 		return nil
 	}
 	return fs.WriteAtomic(path, nil, 0o640, owner)
-}
-
-func describeJobs(jobs []job) string {
-	active, disabled := 0, 0
-	for _, j := range jobs {
-		if j.Enabled {
-			active++
-		} else {
-			disabled++
-		}
-	}
-	if disabled == 0 {
-		return fmt.Sprintf("%d active(s)", active)
-	}
-	return fmt.Sprintf("%d active(s), %d désactivée(s)", active, disabled)
 }
 
 // NextOccurrences renvoie les prochaines dates d'exécution d'une expression, pour

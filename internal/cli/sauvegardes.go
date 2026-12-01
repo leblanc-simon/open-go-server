@@ -129,7 +129,8 @@ func (e *ambiguousDumpError) remedy(id string) string {
 
 // heldBack retire d'un plan ce qui exécuterait le code du projet avant que la
 // restauration n'ait remis son contenu (D113) : l'activation et le démarrage des
-// instances, l'attente de disponibilité, le fichier de tâches planifiées. Le
+// instances, l'attente de disponibilité, les tâches planifiées — leurs unités et
+// l'activation de leurs timers (D140). Le
 // reste — compte, home, bases, unités et cible écrites, pool, vhosts — est posé :
 // l'extraction a besoin du compte, le rechargement des bases de leur compte SGBD.
 // Les instances démarraient sur un home vide, l'application échouait jusqu'à
@@ -142,7 +143,7 @@ func heldBack(p *model.Project, steps []*engine.Step) []*engine.Step {
 		switch {
 		case strings.HasPrefix(s.Resource, "unit/instance/") && s.Action == engine.Create,
 			s.Resource == "app/health/"+p.ID(),
-			s.Resource == "cron/"+p.ID():
+			strings.HasPrefix(s.Resource, "cron/"):
 			continue
 		}
 		kept = append(kept, s)
