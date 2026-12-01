@@ -1,0 +1,15 @@
+[Unit]
+Description={{ .Description }}
+
+[Timer]
+{{- range .Calendars }}
+OnCalendar={{ . }}
+{{- end }}
+# systemd regroupe par défaut les échéances à la minute près : la tâche partirait
+# jusqu'à une minute après l'heure écrite.
+AccuracySec=1s
+# Sans Persistent= : une échéance manquée, machine éteinte, n'est pas rattrapée
+# au démarrage — cron ne le faisait pas.
+
+[Install]
+WantedBy=timers.target

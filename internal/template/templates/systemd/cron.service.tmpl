@@ -1,0 +1,26 @@
+[Unit]
+Description={{ .Description }}
+# Ni PartOf= ni WantedBy= la cible du projet : l'arrêter ou la redémarrer ne
+# doit ni lancer ni interrompre une tâche. Seul le timer la déclenche, et
+# « ogs cron run » l'exécute par la même commande.
+
+[Service]
+Type=oneshot
+User={{ .User }}
+{{- if .Group }}
+Group={{ .Group }}
+{{- end }}
+# Le fuseau de l'horaire (D140) : « date » dans un script dit l'heure à laquelle
+# la tâche a été fixée. PATH et SHELL sont ceux de l'ancien fichier de
+# /etc/cron.d.
+Environment=TZ={{ .Timezone }}
+Environment=SHELL=/bin/sh
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{ .ExecStart }}
+# Le journal est ouvert par systemd, en root, avant le changement d'identité :
+# il vit dans le répertoire des journaux du projet, chaîne entièrement root
+# (D71), où l'utilisateur ne peut pas le remplacer par un lien.
+StandardOutput=append:{{ .Log }}
+StandardError=inherit
+# cron ne bornait pas la durée d'une tâche.
+TimeoutStartSec=infinity

@@ -12,6 +12,7 @@ import (
 
 	"leblanc.io/open-go-server/internal/config"
 	"leblanc.io/open-go-server/internal/engine"
+	"leblanc.io/open-go-server/internal/exec"
 	"leblanc.io/open-go-server/internal/fs"
 	"leblanc.io/open-go-server/internal/model"
 	"leblanc.io/open-go-server/internal/provider/removal"
@@ -36,6 +37,11 @@ type Provider struct {
 	// PHPVersions sont les versions qu'une tâche peut fixer (« php.versions »,
 	// D125) ; nulles, la liste livrée.
 	PHPVersions []string
+	// Exec pilote systemd pour les timers des tâches (D140).
+	Exec exec.Executor
+	// Timezone est le fuseau des tâches qui n'en déclarent pas (« cron.timezone »,
+	// D140) ; vide, config.DefaultCronTimezone.
+	Timezone string
 }
 
 // refusStep produit l'étape qui refuse d'écraser un fichier qu'ogs n'a pas
@@ -442,21 +448,10 @@ func (p *Provider) Plan(_ context.Context, proj *model.Project) ([]*engine.Step,
 		return []*engine.Step{s}, nil
 	}
 
-	var steps []*engine.Step
 	// Les fichiers de journal sont créés par ogs, avec le propriétaire attendu :
 	// le répertoire des journaux appartient à root (D71), donc la tâche ne
 	// pourrait pas les créer elle-même.
-	for _, j := range jobs {
-		j := j
-		if _, err := os.Stat(j.Log); err == nil {
-			continue
-		}
-		s := engine.NewStep("cron/log/"+j.Name, engine.Create,
-			fmt.Sprintf("journal de la tâche %s (%s)", j.Name, filepath.Base(j.Log)))
-		s.Apply = func(context.Context) error { return p.createLog(proj, j.Log) }
-		s.Compensate = func(context.Context) error { return os.Remove(j.Log) }
-		steps = append(steps, s)
-	}
+	steps := p.logSteps(proj, jobs)
 
 	state, err := fs.Inspect(path, content)
 	if err != nil {
