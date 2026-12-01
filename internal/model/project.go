@@ -335,6 +335,9 @@ type CronJob struct {
 	Lock     *bool  `yaml:"lock,omitempty"`
 	Log      string `yaml:"log,omitempty"`
 	Enabled  *bool  `yaml:"enabled,omitempty"`
+	// Timezone est le fuseau de l'horaire (D140), qui l'emporte sur
+	// « cron.timezone » de config.yaml ; vide, celui-ci.
+	Timezone string `yaml:"timezone,omitempty"`
 }
 
 // Service est un service systemd généré depuis un template.

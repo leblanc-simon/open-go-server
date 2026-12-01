@@ -39,6 +39,31 @@ type Config struct {
 	Monitoring   Monitoring             `yaml:"monitoring"`
 	Mail         Mail                   `yaml:"mail"`
 	PHP          PHP                    `yaml:"php,omitempty"`
+	Cron         Cron                   `yaml:"cron,omitempty"`
+}
+
+// Cron paramètre les tâches planifiées des projets (D140).
+type Cron struct {
+	// Timezone est le fuseau des horaires de toute tâche qui n'en déclare pas,
+	// « Europe/Paris » si absent (DefaultCronTimezone). Le défaut est vivant,
+	// comme « php.pool » (D103) : rien n'en est recopié dans une déclaration, et
+	// le changer réinterprète les horaires de tout le parc au prochain apply. Il
+	// n'est jamais contrôlé au chargement : un nom invalide fait refuser le plan
+	// des projets qui l'emploient, et « doctor » le nomme.
+	Timezone string `yaml:"timezone,omitempty"`
+}
+
+// DefaultCronTimezone est le fuseau des tâches planifiées quand ni config.yaml
+// ni la déclaration n'en fixent (D140) : le parc est en UTC, ses exploitants à
+// Paris.
+const DefaultCronTimezone = "Europe/Paris"
+
+// CronTimezone rend le fuseau par défaut des tâches planifiées.
+func (c *Config) CronTimezone() string {
+	if c.Cron.Timezone == "" {
+		return DefaultCronTimezone
+	}
+	return c.Cron.Timezone
 }
 
 // PHP paramètre ce que la machine impose ou propose aux pools PHP-FPM (D103).

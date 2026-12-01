@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"leblanc.io/open-go-server/internal/model"
 )
 
 // D140 : les cinq champs de cron se traduisent en « OnCalendar », dans le fuseau
@@ -285,5 +287,26 @@ func TestSystemdRendLArgumentCiteALOctetPres(t *testing.T) {
 	got := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 	if !slices.Equal(got, arguments) {
 		t.Errorf("arguments reçus :\n  %q\nattendus :\n  %q", got, arguments)
+	}
+}
+
+func TestTimezoneProblem(t *testing.T) {
+	for _, tz := range []string{"Europe/Paris", "UTC", "America/Argentina/Buenos_Aires", "Etc/GMT-1"} {
+		if err := TimezoneProblem(tz); err != nil {
+			t.Errorf("%s : %v", tz, err)
+		}
+	}
+	// « Local » est connu de Go, inconnu de systemd ; une fin de ligne ouvrirait
+	// une autre directive de l'unité.
+	for _, tz := range []string{"", "Local", "Europe/Atlantide", "Europe/Paris\nUser=root", "../../etc/passwd"} {
+		if TimezoneProblem(tz) == nil {
+			t.Errorf("%q admis", tz)
+		}
+	}
+	if got := Timezone(model.CronJob{}, "Europe/Paris"); got != "Europe/Paris" {
+		t.Errorf("sans fuseau déclaré : %q", got)
+	}
+	if got := Timezone(model.CronJob{Timezone: "UTC"}, "Europe/Paris"); got != "UTC" {
+		t.Errorf("fuseau déclaré : %q", got)
 	}
 }

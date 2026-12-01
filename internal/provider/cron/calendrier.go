@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"leblanc.io/open-go-server/internal/model"
 )
 
 // Ce fichier porte ce que D140 exige d'un horaire et d'une commande avant
@@ -183,6 +186,30 @@ func OnCalendar(schedule, timezone string) ([]string, error) {
 		return []string{expression("", "*")}, nil
 	}
 	return []string{expression("", jourMois), expression(semaine, "*")}, nil
+}
+
+// Timezone rend le fuseau de l'horaire d'une tâche : le sien, sinon celui de la
+// machine pour ogs (« cron.timezone », Europe/Paris par défaut, D140).
+func Timezone(decl model.CronJob, fallback string) string {
+	if decl.Timezone != "" {
+		return decl.Timezone
+	}
+	return fallback
+}
+
+// TimezoneProblem dit pourquoi un fuseau ne peut pas suffixer un « OnCalendar= » :
+// mal formé, ou inconnu de la base tz de la machine — celle que systemd lit. Un
+// fuseau qu'il ne connaît pas fait refuser le timer au chargement, et la tâche
+// ne tournerait plus.
+func TimezoneProblem(timezone string) error {
+	// « Local » est le fuseau du processus pour Go, aucun nom pour systemd.
+	if !reFuseau.MatchString(timezone) || timezone == "Local" {
+		return fmt.Errorf("fuseau horaire %q invalide (attendu un nom de la base tz, « Europe/Paris »)", timezone)
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return fmt.Errorf("fuseau horaire %q inconnu de la base tz de la machine (/usr/share/zoneinfo)", timezone)
+	}
+	return nil
 }
 
 // fuseauxSansHeureDEte sont les noms d'UTC : aucun changement d'heure n'y fait
