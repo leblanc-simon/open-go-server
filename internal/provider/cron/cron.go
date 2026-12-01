@@ -602,15 +602,23 @@ func NextOccurrences(expr string, from time.Time, count int) ([]time.Time, error
 	return out, nil
 }
 
-// matches évalue une expression cron sur un instant donné.
+// matches évalue une expression cron sur un instant donné. Quand le jour du mois
+// et le jour de semaine sont tous deux restreints, cron déclenche si l'un OU
+// l'autre correspond ; un champ qui commence par « * » ne compte pas pour
+// restreint. Les exiger tous deux annonçait, pour « 0 0 1 * 1 », les seuls lundis
+// tombant un 1er, quand la tâche tourne chaque lundi et chaque 1er.
 func matches(fields []string, t time.Time) bool {
 	values := []int{t.Minute(), t.Hour(), t.Day(), int(t.Month()), int(t.Weekday())}
-	for i, f := range fields {
-		if !fieldMatches(f, values[i], i) {
+	for _, i := range []int{0, 1, 3} {
+		if !fieldMatches(fields[i], values[i], i) {
 			return false
 		}
 	}
-	return true
+	jour, semaine := fieldMatches(fields[2], values[2], 2), fieldMatches(fields[4], values[4], 4)
+	if strings.HasPrefix(fields[2], "*") || strings.HasPrefix(fields[4], "*") {
+		return jour && semaine
+	}
+	return jour || semaine
 }
 
 func fieldMatches(field string, value, position int) bool {
@@ -640,12 +648,10 @@ func fieldMatches(field string, value, position int) bool {
 			fmt.Sscanf(part, "%d", &lo)
 			hi = lo
 		}
-		// Dimanche s'écrit 0 ou 7 : les deux doivent correspondre.
-		if position == 4 && value == 0 && (lo == 7 || hi == 7) {
-			return true
-		}
 		for v := lo; v <= hi; v += step {
-			if v == value {
+			// Dimanche s'écrit 0 ou 7 : les deux doivent correspondre — mais
+			// seulement si le pas y mène, « 4-7/2 » ne désignant que 4 et 6.
+			if v == value || position == 4 && v == 7 && value == 0 {
 				return true
 			}
 		}
