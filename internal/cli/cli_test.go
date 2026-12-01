@@ -2514,6 +2514,44 @@ func TestCronRejectsInvalidExpression(t *testing.T) {
 	}
 }
 
+// D140 : l'heure 2 est refusée hors UTC dès la déclaration, et l'horaire se lit
+// dans le fuseau de la tâche.
+func TestCronAddLitLHoraireDansLeFuseauDeLaTache(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("init")
+	h.mustRun("project", "create", "shop.fr", "--kind", "static")
+	for _, args := range [][]string{
+		{"--schedule", "30 2 * * *"},
+		{"--schedule", "0 1-3 * * *"},
+		{"--schedule", "0 4 * * *", "--timezone", "Europe/Atlantide"},
+	} {
+		out, code := h.run(append([]string{"cron", "add", "shopfr", "x", "--command", "/bin/true"}, args...)...)
+		if code != CodeValidation {
+			t.Errorf("%v : code %d attendu %d\n%s", args, code, CodeValidation, out)
+		}
+	}
+	out := h.mustRun("cron", "add", "shopfr", "nuit", "--schedule", "30 2 * * *", "--timezone", "UTC",
+		"--command", "/bin/true")
+	if !strings.Contains(out, "prochaines exécutions (UTC)") || !strings.Contains(out, "02:30 UTC") {
+		t.Errorf("l'heure 2 reste admise en UTC, lue en UTC :\n%s", out)
+	}
+	out = h.mustRun("cron", "add", "shopfr", "matin", "--schedule", "0 6 * * *", "--command", "/bin/true")
+	if !strings.Contains(out, "prochaines exécutions (Europe/Paris)") || !strings.Contains(out, "06:00 CE") {
+		t.Errorf("sans fuseau, celui de config.yaml :\n%s", out)
+	}
+	p, err := spec.Load(h.path("etc", "ogs", "projects", "shopfr.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Spec.Crons[0].Timezone != "UTC" || p.Spec.Crons[1].Timezone != "" {
+		t.Errorf("seul le fuseau demandé est écrit — le défaut est vivant : %+v", p.Spec.Crons)
+	}
+	list := h.mustRun("cron", "list", "shopfr")
+	if !strings.Contains(list, "02:30 UTC") || !strings.Contains(list, "06:00 CE") {
+		t.Errorf("la prochaine exécution se lit dans le fuseau de la tâche :\n%s", list)
+	}
+}
+
 func TestServiceScaleActsWithoutTouchingDeclaration(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun("init")

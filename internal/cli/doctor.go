@@ -268,6 +268,33 @@ func cronScheduleChecks(fallback string, projects []*model.Project, add func(nam
 	}
 }
 
+// cronFailureChecks nomme les tâches dont la dernière exécution a échoué, et
+// celles dont le timer est arrêté alors qu'elles sont activées : systemd tient
+// l'un et l'autre (D140), que cron ne disait pas. L'apply ne relance jamais une
+// tâche ; il redémarre un timer arrêté.
+func cronFailureChecks(ctx context.Context, provs *providers, projects []*model.Project,
+	add func(name, status, detail, fix string)) {
+	for _, p := range projects {
+		obs, err := provs.Cron.ObserveTimers(ctx, p)
+		if err != nil || !obs.Live {
+			continue
+		}
+		for _, c := range p.Spec.Crons {
+			service, timer := cron.ServiceUnit(p.ID(), c.Name), cron.TimerUnit(p.ID(), c.Name)
+			if obs.Failed[service] {
+				add("tâches planifiées", "avertissement",
+					fmt.Sprintf("projet %s, tâche %s : la dernière exécution a échoué", p.ID(), c.Name),
+					"journal de la tâche dans "+p.Spec.Layout.LogDir+", et : "+exec.ShellLine("journalctl", "-u", service))
+			}
+			if (c.Enabled == nil || *c.Enabled) && obs.Enabled[timer] && !obs.Active[timer] {
+				add("tâches planifiées", "avertissement",
+					fmt.Sprintf("projet %s, tâche %s : timer arrêté, la tâche ne tourne plus", p.ID(), c.Name),
+					"ogs apply "+p.ID())
+			}
+		}
+	}
+}
+
 // venvChecks nomme les venvs de Python qu'un changement de version a laissés
 // (D123) : ogs les garde pour un retour arrière, dépendances comprises, et ne
 // les retire jamais ; c'est à l'exploitant de le faire quand ils ne servent
@@ -963,6 +990,7 @@ func (a *App) runChecks(ctx context.Context) []check {
 		webConflictChecks(ctx, provs, projects, add)
 		cronLegacyChecks(provs, projects, add)
 		cronScheduleChecks(a.Cfg.CronTimezone(), projects, add)
+		cronFailureChecks(ctx, provs, projects, add)
 		venvChecks(projects, add)
 		if a.Prefix == "" && !a.Exec.Simulated() {
 			databaseChecks(ctx, provs, projects, add)

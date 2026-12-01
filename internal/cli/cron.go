@@ -39,14 +39,18 @@ func newCronAddCommand(app *App) *cobra.Command {
 		noLock   bool
 		workdir  string
 		php      string
+		timezone string
 	)
 	cmd := &cobra.Command{
 		Use:   "add <id> <nom>",
 		Short: "Déclarer une tâche planifiée",
-		Long: "La tâche est enveloppée dans flock, s'exécute sous l'utilisateur du projet,\n" +
-			"depuis son répertoire de travail, et journalise sa sortie dans logs/. L'expression\n" +
-			"est validée et ses prochaines occurrences affichées, afin de confirmer qu'elle\n" +
-			"correspond à l'intention.",
+		Long: "La tâche devient un service et un timer systemd (D140). Elle est enveloppée\n" +
+			"dans flock, s'exécute sous l'utilisateur du projet, depuis son répertoire de\n" +
+			"travail, et journalise sa sortie dans logs/. L'horaire est lu dans le fuseau de\n" +
+			"la tâche (--timezone), sinon dans cron.timezone de config.yaml (Europe/Paris\n" +
+			"par défaut). Une exécution entre 02:00 et 03:00 est refusée hors UTC : le passage\n" +
+			"à l'heure d'été la ferait sauter. Les prochaines occurrences sont affichées, afin\n" +
+			"de confirmer que l'expression correspond à l'intention.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := app.loadProject(args[0])
@@ -73,13 +77,27 @@ func newCronAddCommand(app *App) *cobra.Command {
 					return exitf(CodeValidation, "--php : %v", err)
 				}
 			}
-			next, err := cron.NextOccurrences(schedule, time.Now(), 3)
+			tz := timezone
+			if tz == "" {
+				tz = app.Cfg.CronTimezone()
+			}
+			if err := cron.TimezoneProblem(tz); err != nil {
+				if timezone == "" {
+					return exitf(CodeValidation, "cron.timezone de config.yaml : %v", err)
+				}
+				return exitf(CodeValidation, "--timezone : %v", err)
+			}
+			if err := cron.DSTProblem(schedule, tz); err != nil {
+				return exitf(CodeValidation, "%v", err)
+			}
+			loc, _ := time.LoadLocation(tz)
+			next, err := cron.NextOccurrences(schedule, time.Now().In(loc), 3)
 			if err != nil {
 				return exitf(CodeValidation, "expression %q : %v", schedule, err)
 			}
 			lock := !noLock
 			job := model.CronJob{Name: name, Schedule: schedule, Command: command,
-				Workdir: workdir, PHP: php, Lock: &lock}
+				Workdir: workdir, PHP: php, Lock: &lock, Timezone: timezone}
 			p.Spec.Crons = append(p.Spec.Crons, job)
 			if err := app.prepare(p); err != nil {
 				return err
@@ -92,9 +110,9 @@ func newCronAddCommand(app *App) *cobra.Command {
 				return wrap(CodeError, err)
 			}
 			app.printf("✓ tâche %s déclarée (%s)\n", name, schedule)
-			app.printf("  prochaines exécutions :\n")
+			app.printf("  prochaines exécutions (%s) :\n", tz)
 			for _, t := range next {
-				app.printf("    %s\n", t.Format("02/01/2006 à 15:04"))
+				app.printf("    %s\n", t.Format("02/01/2006 à 15:04 MST"))
 			}
 			app.printf("\nAppliquer :\n  ogs apply %s\n", p.ID())
 			return nil
@@ -106,6 +124,7 @@ func newCronAddCommand(app *App) *cobra.Command {
 	f.BoolVar(&noLock, "no-lock", false, "ne pas envelopper dans flock")
 	f.StringVar(&workdir, "workdir", "", "répertoire de travail (défaut : www/ du projet)")
 	f.StringVar(&php, "php", "", "version de PHP de la tâche (défaut : celle du projet, par le lien géré)")
+	f.StringVar(&timezone, "timezone", "", "fuseau de l'horaire (défaut : cron.timezone de config.yaml, Europe/Paris)")
 	_ = cmd.MarkFlagRequired("schedule")
 	return cmd
 }
@@ -149,7 +168,10 @@ type cronRow struct {
 	Schedule string `json:"schedule" yaml:"schedule"`
 	Command  string `json:"command" yaml:"command"`
 	Enabled  bool   `json:"enabled" yaml:"enabled"`
+	Timezone string `json:"timezone" yaml:"timezone"`
 	Next     string `json:"next,omitempty" yaml:"next,omitempty"`
+	// Failed dit que la dernière exécution a échoué, quand systemd l'observe.
+	Failed bool `json:"failed,omitempty" yaml:"failed,omitempty"`
 }
 
 func newCronListCommand(app *App) *cobra.Command {
@@ -162,15 +184,25 @@ func newCronListCommand(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			provs, err := app.certProviders()
+			if err != nil {
+				return err
+			}
+			defer provs.close()
 			now := time.Now()
 			var rows []cronRow
 			for _, p := range projects {
+				obs, _ := provs.Cron.ObserveTimers(cmd.Context(), p)
 				for _, c := range p.Spec.Crons {
 					enabled := c.Enabled == nil || *c.Enabled
+					tz := cron.Timezone(c, app.Cfg.CronTimezone())
 					row := cronRow{Project: p.ID(), Name: c.Name, Schedule: c.Schedule,
-						Command: c.Command, Enabled: enabled}
-					if next, err := cron.NextOccurrences(c.Schedule, now, 1); err == nil && enabled {
-						row.Next = next[0].Format("02/01 15:04")
+						Command: c.Command, Enabled: enabled, Timezone: tz,
+						Failed: obs.Failed[cron.ServiceUnit(p.ID(), c.Name)]}
+					if loc, err := time.LoadLocation(tz); err == nil && enabled {
+						if next, err := cron.NextOccurrences(c.Schedule, now.In(loc), 1); err == nil {
+							row.Next = next[0].Format("02/01 15:04 MST")
+						}
 					}
 					rows = append(rows, row)
 				}
@@ -183,8 +215,11 @@ func newCronListCommand(app *App) *cobra.Command {
 				fmt.Fprintln(tw, "PROJET\tTÂCHE\tEXPRESSION\tÉTAT\tPROCHAINE\tCOMMANDE")
 				for _, r := range rows {
 					state := "active"
-					if !r.Enabled {
+					switch {
+					case !r.Enabled:
 						state = "désactivée"
+					case r.Failed:
+						state = "en échec"
 					}
 					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 						r.Project, r.Name, r.Schedule, state, orValue(r.Next, "—"), r.Command)
@@ -202,8 +237,9 @@ func newCronToggleCommand(app *App, enable bool) *cobra.Command {
 	return &cobra.Command{
 		Use:   verb + " <id> <nom>",
 		Short: label + " une tâche planifiée",
-		Long: "Une tâche désactivée reste dans le fichier cron, en commentaire : la trace est\n" +
-			"conservée et la réactivation est immédiate.",
+		Long: "Une tâche désactivée garde son service et son timer ; le timer est arrêté\n" +
+			"et délié au prochain apply. « ogs cron run » l'exécute toujours, et la\n" +
+			"réactivation est immédiate.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := app.loadProject(args[0])
@@ -257,29 +293,20 @@ func newCronRunCommand(app *App) *cobra.Command {
 				return err
 			}
 			defer provs.close()
-			_, jobs, err := provs.Cron.Build(p)
+			command, tz, err := provs.Cron.RunCommand(p, args[1])
 			if err != nil {
 				return wrap(CodeValidation, err)
-			}
-			var command string
-			for _, j := range jobs {
-				if j.Name == args[1] {
-					command = j.Command
-				}
-			}
-			if command == "" {
-				return exitf(CodeError, "commande introuvable pour %s", args[1])
 			}
 			app.printf("exécution sous l'identité %s : %s\n", p.Spec.User.Name, command)
 			if app.Exec.Simulated() {
 				app.printf("= mode simulé : la commande n'est pas exécutée\n")
 				return nil
 			}
-			// Cron place la tâche dans le home de l'utilisateur : s'exécuter ailleurs
-			// donnerait un faux résultat, dans un sens comme dans l'autre.
+			// La commande commence par son « cd » ; le reste de l'environnement est
+			// celui du service : le fuseau de l'horaire (D140).
 			res, err := app.Exec.Run(cmd.Context(), exec.Command{
 				Name: "/bin/sh", Args: []string{"-c", command}, AsUser: p.Spec.User.Name,
-				Dir: p.Spec.Layout.Root,
+				Dir: p.Spec.Layout.Root, Env: []string{"TZ=" + tz},
 			})
 			if res.Stdout != "" {
 				fmt.Fprint(app.Out, res.Stdout)

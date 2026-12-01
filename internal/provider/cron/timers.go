@@ -74,10 +74,7 @@ func (p *Provider) timers(proj *model.Project) ([]timer, error) {
 	if err != nil {
 		return nil, err
 	}
-	fallback := p.Timezone
-	if fallback == "" {
-		fallback = config.DefaultCronTimezone
-	}
+	fallback := p.DefaultTimezone()
 	out := make([]timer, 0, len(jobs))
 	for i, j := range jobs {
 		decl := proj.Spec.Crons[i]
@@ -743,4 +740,29 @@ func (p *Provider) StartTimers(ctx context.Context, timers []string) error {
 		return nil
 	}
 	return p.systemctl(ctx, append([]string{"start"}, timers...)...)
+}
+
+// RunCommand rend la commande qu'exécute le service d'une tâche, avec son
+// fuseau : « ogs cron run » la passe à /bin/sh sous la même identité, avec le
+// même verrou — le timer et lui s'excluent (D140). Les refus du plan valent
+// aussi ici : une tâche que le plan refuse ne s'exécute pas à la main.
+func (p *Provider) RunCommand(proj *model.Project, name string) (command, timezone string, err error) {
+	timers, err := p.timers(proj)
+	if err != nil {
+		return "", "", err
+	}
+	for _, t := range timers {
+		if t.Name == name {
+			return t.Command, t.Timezone, nil
+		}
+	}
+	return "", "", fmt.Errorf("aucune tâche %q dans %s", name, proj.ID())
+}
+
+// DefaultTimezone rend le fuseau des tâches qui n'en déclarent pas.
+func (p *Provider) DefaultTimezone() string {
+	if p.Timezone == "" {
+		return config.DefaultCronTimezone
+	}
+	return p.Timezone
 }
