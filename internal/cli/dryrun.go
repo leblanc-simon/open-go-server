@@ -80,6 +80,7 @@ var dryRunConducts = map[string]dryRunConduct{
 	"ogs completion powershell":  dryRunReadOnly,
 	"ogs completion zsh":         dryRunReadOnly,
 	"ogs cron list":              dryRunReadOnly,
+	"ogs cron logs":              dryRunReadOnly,
 	"ogs db list":                dryRunReadOnly,
 	"ogs diff":                   dryRunReadOnly,
 	"ogs doctor":                 dryRunReadOnly,

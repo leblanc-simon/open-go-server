@@ -12,8 +12,8 @@ Les commits ne mentionnent jamais l'assistance d'un outil d'IA.
 
 ## La référence
 
-[`docs/CAHIER-DES-CHARGES.md`](docs/CAHIER-DES-CHARGES.md) fait autorité : 141 décisions d'architecture
-arbitrées (D1–D141, tableau §2), spécification par module, plan de tests, découpage en lots. **Consulter le
+[`docs/CAHIER-DES-CHARGES.md`](docs/CAHIER-DES-CHARGES.md) fait autorité : 142 décisions d'architecture
+arbitrées (D1–D142, tableau §2), spécification par module, plan de tests, découpage en lots. **Consulter le
 tableau des décisions avant de proposer une architecture** — la plupart des questions « pourquoi pas
 plutôt… ? » y sont déjà tranchées, avec leur raison. Toute décision nouvelle s'y ajoute.
 
@@ -520,7 +520,10 @@ Ils ont tous coûté un défaut réel ; les tests unitaires ne les voyaient pas.
   et `%x` dans `ExecStart=`. Le nom de la tâche est échappé comme par `systemd-escape` (`site create` tire des
   noms accentués des commandes). Aucun timer ne démarre tant que `/etc/cron.d/ogs-<id>` subsiste : une tâche
   ne doit jamais tourner deux fois. Le substitut `systemctl` des conteneurs ne sait rien d'un timer : seuls
-  les scénarios sous vrai systemd l'éprouvent.
+  les scénarios sous vrai systemd l'éprouvent. **`ogs cron run` démarre l'unité** (`systemctl start`, qui attend la fin
+  d'un `oneshot` sans le bus D-Bus que `--wait` exige, D142), jamais la commande à part : lancée sous `setpriv`, elle n'écrivait rien au journal et perdait
+  stderr. La sortie d'une tâche ne passe pas par journald — `ogs cron logs` lit son fichier —, et tout ce que
+  le projet écrit est rendu visible (`neutralWriter`) avant d'atteindre le terminal de root.
 - Une unité **modifiée** exige un redémarrage : `daemon-reload` relit la définition, il ne relance rien.
   L'intention `systemd:restart-target:<id>` s'en charge, et l'attente de disponibilité la vide avant
   d'attendre.

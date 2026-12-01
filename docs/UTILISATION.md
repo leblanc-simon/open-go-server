@@ -703,8 +703,14 @@ ses cinq champs, qu'ogs traduit en `OnCalendar`.
   cours. À la fin d'une tâche, systemd tue tout ce qu'elle a laissé en arrière-plan ; aucune session PAM
   n'est ouverte (ni `limits.conf`, ni `/etc/environment`).
 - **Suivi** : `ogs cron list` donne le fuseau, la prochaine échéance et l'état — « en échec » quand la
-  dernière exécution a raté ; `systemctl list-timers 'ogs-*'` et `journalctl -u ogs-<id>-cron-<nom>`
-  le détaillent. Une tâche désactivée garde ses unités, timer arrêté. Un nom accentué est échappé dans le
+  dernière exécution a raté ; `systemctl list-timers 'ogs-*'` le détaille. La sortie d'une tâche, stdout et
+  stderr, va dans son journal, `/var/log/ogs-projects/<id>/cron-<nom>.log` (lien `~/logs` côté projet) :
+  `ogs cron logs <id> <nom>` en affiche la fin, `-f` le suit. `journalctl -u ogs-<id>-cron-<nom>` ne montre
+  que le démarrage et l'issue de chaque exécution.
+- **Exécution immédiate** : `ogs cron run <id> <nom>` démarre le service de la tâche, celui que lance son
+  timer, et affiche sa sortie au fil de l'eau ; le code de retour suit l'issue de la tâche. Une tâche déjà
+  en cours n'est pas relancée (code 7) ; Ctrl-C arrête la tâche et tout ce qu'elle a lancé. Une tâche
+  ajoutée ou modifiée s'exécute telle qu'appliquée : `ogs apply <id>` d'abord. Une tâche désactivée garde ses unités, timer arrêté. Un nom accentué est échappé dans le
   nom des unités, comme par `systemd-escape` (`tâche` → `t\xc3\xa2che`).
 - **Migration** : le premier apply d'un projet pose ses timers et retire `/etc/cron.d/ogs-<id>` ; aucun
   timer ne démarre tant que ce fichier subsiste — retouché à la main, il ne part que sous `--force`. Le plan
@@ -717,6 +723,7 @@ ses cinq champs, qu'ogs traduit en `OnCalendar`.
 sudo ogs cert list                          # certificats et échéances (renouvellement automatique)
 sudo ogs db dump shopfr                     # sauvegarde de la base
 sudo ogs cron run shopfr planificateur      # exécuter une tâche tout de suite
+sudo ogs cron logs shopfr planificateur -f  # suivre le journal d'une tâche
 sudo ogs import scan                        # reprendre un serveur existant, en lecture seule
 sudo ogs                                    # interface en mode texte
 ```

@@ -248,6 +248,36 @@ if [ "$(stat -c %U /var/log/ogs-projects/shopfr)" != "root" ]; then
     echo "ÉCHEC : le répertoire des journaux doit appartenir à root"
     exit 1
 fi
+# La tâche tourne par son unité (D142) : sa sortie est dans son journal, et
+# « cron logs » la relit.
+if ! grep -qE "[0-9]{4}-[0-9]{2}-[0-9]{2}T" /var/log/ogs-projects/shopfr/cron-horodate.log; then
+    echo "ÉCHEC : la sortie de « cron run » doit aller dans le journal de la tâche"
+    exit 1
+fi
+journal=$(ogs cron logs shopfr horodate -n 1 -q 2>&1); rc=$?
+if [ "$rc" != 0 ] || ! echo "$journal" | grep -qE "[0-9]{4}-[0-9]{2}-[0-9]{2}T"; then
+    echo "ÉCHEC : « cron logs » doit relire le journal de la tâche (code $rc) :"
+    echo "$journal"
+    exit 1
+fi
+echo "« cron run » passe par l'unité : sortie dans le journal, relue par « cron logs »"
+# Une tâche en échec : stderr va au journal, le code de sortie est nommé.
+ogs cron add shopfr ratee --schedule "0 0 1 1 *" --command "/bin/sh -c 'echo motif-stderr >&2; exit 3'" >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+sortie=$(ogs cron run shopfr ratee 2>&1); rc=$?
+if [ "$rc" != 1 ] || ! echo "$sortie" | grep -q "code de sortie 3" || ! echo "$sortie" | grep -q "motif-stderr"; then
+    echo "ÉCHEC : une tâche en échec rend 1, nomme son code et montre son stderr (code $rc) :"
+    echo "$sortie"
+    exit 1
+fi
+if ! grep -q "motif-stderr" /var/log/ogs-projects/shopfr/cron-ratee.log; then
+    echo "ÉCHEC : le stderr de la tâche doit aller dans son journal"
+    exit 1
+fi
+ogs cron remove shopfr ratee >/dev/null
+ogs apply shopfr --yes -q >/dev/null 2>&1
+systemctl reset-failed ogs-shopfr-cron-ratee.service 2>/dev/null || true
+echo "une tâche en échec rend 1, son stderr est dans le journal"
 # Un nom nu reste au PATH de la tâche : « date … » devenait <www>/date (D101).
 ogs cron add shopfr nu --schedule "0 0 1 1 *" --command "date -Iseconds" >/dev/null
 ogs apply shopfr --yes -q >/dev/null 2>&1
@@ -293,6 +323,19 @@ if ! pgrep -u shopfr -f "^sleep 30[12]$" >/dev/null; then
     cat /tmp/longue.log
     exit 1
 fi
+# Une tâche en cours n'est pas relancée (D142) : code 7.
+ogs cron run shopfr longue >/dev/null 2>&1; rc=$?
+if [ "$rc" != 7 ]; then
+    echo "ÉCHEC : une tâche déjà en cours doit être refusée en code 7 (obtenu $rc)"
+    exit 1
+fi
+echo "une tâche déjà en cours n'est pas relancée (code 7)"
+# « cron logs -f » suit, et Ctrl-C rend 9.
+timeout --preserve-status -s INT 2 ogs cron logs shopfr longue -f >/dev/null 2>&1; rc=$?
+if [ "$rc" != 9 ]; then
+    echo "ÉCHEC : « cron logs -f » interrompu : code $rc (9 attendu)"
+    exit 1
+fi
 kill -HUP "$(pgrep -f "ogs cron run shopfr longue" | head -1)"
 wait "$lanceur"
 rc=$?
@@ -305,6 +348,10 @@ fi
 if pgrep -u shopfr -f "^sleep 30[12]$" >/dev/null; then
     echo "ÉCHEC : des processus de la tâche ont survécu à l'interruption :"
     ps -o pid,pgid,sid,user,args -u shopfr
+    exit 1
+fi
+if systemctl is-failed --quiet ogs-shopfr-cron-longue.service; then
+    echo "ÉCHEC : une tâche arrêtée à la demande ne doit pas rester « failed »"
     exit 1
 fi
 echo "SIGHUP interrompt la tâche en code 9, et rien d'elle ne survit"

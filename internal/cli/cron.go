@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"leblanc.io/open-go-server/internal/exec"
 	"leblanc.io/open-go-server/internal/model"
 	"leblanc.io/open-go-server/internal/provider/cron"
 	"leblanc.io/open-go-server/internal/spec"
@@ -28,6 +27,7 @@ func newCronCommand(app *App) *cobra.Command {
 		newCronToggleCommand(app, true),
 		newCronToggleCommand(app, false),
 		newCronRunCommand(app),
+		newCronLogsCommand(app),
 	)
 	return cmd
 }
@@ -262,65 +262,6 @@ func newCronToggleCommand(app *App, enable bool) *cobra.Command {
 			}
 			app.printf("✓ tâche %s : %s\n", args[1], map[bool]string{true: "activée", false: "désactivée"}[enable])
 			app.printf("\nAppliquer :\n  ogs apply %s\n", p.ID())
-			return nil
-		},
-	}
-}
-
-func newCronRunCommand(app *App) *cobra.Command {
-	return &cobra.Command{
-		Use:   "run <id> <nom>",
-		Short: "Exécuter une tâche immédiatement",
-		Long: "Exécute la tâche sous l'identité du projet et avec le même verrou, pour la\n" +
-			"tester sans attendre son échéance.",
-		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := app.loadProject(args[0])
-			if err != nil {
-				return err
-			}
-			var job *model.CronJob
-			for i := range p.Spec.Crons {
-				if p.Spec.Crons[i].Name == args[1] {
-					job = &p.Spec.Crons[i]
-				}
-			}
-			if job == nil {
-				return exitf(CodeUsage, "aucune tâche %q déclarée dans %s", args[1], p.ID())
-			}
-			provs, err := app.certProviders()
-			if err != nil {
-				return err
-			}
-			defer provs.close()
-			command, tz, err := provs.Cron.RunCommand(p, args[1])
-			if err != nil {
-				return wrap(CodeValidation, err)
-			}
-			app.printf("exécution sous l'identité %s : %s\n", p.Spec.User.Name, command)
-			if app.Exec.Simulated() {
-				app.printf("= mode simulé : la commande n'est pas exécutée\n")
-				return nil
-			}
-			// La commande commence par son « cd » ; le reste de l'environnement est
-			// celui du service : le fuseau de l'horaire (D140).
-			res, err := app.Exec.Run(cmd.Context(), exec.Command{
-				Name: "/bin/sh", Args: []string{"-c", command}, AsUser: p.Spec.User.Name,
-				Dir: p.Spec.Layout.Root, Env: []string{"TZ=" + tz},
-			})
-			if res.Stdout != "" {
-				fmt.Fprint(app.Out, res.Stdout)
-			}
-			// Interrompue, la tâche est tuée avec tout ce qu'elle a lancé : elle
-			// tourne dans le groupe de processus d'ogs (D122).
-			if err != nil && cmd.Context().Err() != nil {
-				return exitf(CodeCancelled, "tâche %s interrompue à la demande : %v", args[1], err)
-			}
-			if err != nil {
-				return exitf(CodeError, "%v", err)
-			}
-			_ = app.Audit.Record(p.ID(), "cron/"+args[1], "cron.run", "ok", "")
-			app.printf("✓ tâche %s exécutée\n", args[1])
 			return nil
 		},
 	}

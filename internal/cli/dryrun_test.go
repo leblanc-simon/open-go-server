@@ -301,6 +301,7 @@ func casDryRunParCommande(secret, certImport, keyImport string) map[string]casDr
 		"ogs completion powershell":  {args: []string{"completion", "powershell"}},
 		"ogs completion zsh":         {args: []string{"completion", "zsh"}},
 		"ogs cron list":              {args: []string{"cron", "list"}},
+		"ogs cron logs":              {args: []string{"cron", "logs", "shopfr", "app-purge"}},
 		"ogs db list":                {args: []string{"db", "list"}},
 		"ogs diff":                   {args: []string{"diff"}},
 		"ogs doctor":                 {args: []string{"doctor"}},
