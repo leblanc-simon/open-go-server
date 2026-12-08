@@ -143,7 +143,7 @@ func (p *Provider) Build(projects []*model.Project, webEngine, webUnit string) (
 func taskLogs(proj *model.Project, logDir string, server map[string]bool) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, decl := range proj.Spec.Crons {
+	for _, decl := range proj.ExpandedCrons() {
 		if decl.Name == "" {
 			continue
 		}

@@ -28,7 +28,7 @@ func TestRenderEmbedded(t *testing.T) {
 		"Project": "shopfr", "Name": "shopfr", "Version": "8.3", "Number": 18301,
 		"User": "shopfr", "Group": "shopfr", "WebUser": "www-data",
 		"Listen": "/run/php/php8.3-fpm-18301-shopfr.sock", "UnixSocket": true,
-		"Settings": map[string]string{"pm": "dynamic"}, "Env": map[string]string{},
+		"Settings": map[string]string{"pm": "dynamic"}, "Env": map[string]string{}, "Include": "",
 	})
 	if err != nil {
 		t.Fatal(err)

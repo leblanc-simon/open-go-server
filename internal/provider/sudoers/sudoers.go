@@ -90,7 +90,7 @@ func (p *Provider) Build(proj *model.Project, instances map[string]int) ([]byte,
 	if style == StyleNone {
 		return nil, nil
 	}
-	if style == StyleSystemctl && len(proj.Spec.Services) == 0 && !supervised(proj) {
+	if style == StyleSystemctl && len(proj.ExpandedServices()) == 0 && !supervised(proj) {
 		// Rien à piloter : comme pour le style ogs d'un projet sans service, aucun
 		// fichier. Recopié de config.yaml à la création (D121), le style aurait
 		// sinon délégué une cible vide à chaque projet neuf.
@@ -118,7 +118,7 @@ func (p *Provider) Build(proj *model.Project, instances map[string]int) ([]byte,
 			}
 			fmt.Fprintf(&b, "%s ALL=(root) NOPASSWD: %s %s %s\n", user, SystemctlBinary, verb, target)
 		}
-		for _, svc := range proj.Spec.Services {
+		for _, svc := range proj.ExpandedServices() {
 			// Le nom du service est recopié dans une spécification de commande : il
 			// subit le même régime que le verbe. Une virgule y sépare deux commandes
 			// et un « # » commente la fin de ligne — deux élargissements qu'une

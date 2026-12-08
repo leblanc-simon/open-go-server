@@ -75,9 +75,10 @@ func (p *Provider) timers(proj *model.Project) ([]timer, error) {
 		return nil, err
 	}
 	fallback := p.DefaultTimezone()
+	crons := proj.ExpandedCrons()
 	out := make([]timer, 0, len(jobs))
 	for i, j := range jobs {
-		decl := proj.Spec.Crons[i]
+		decl := crons[i]
 		tz := Timezone(decl, fallback)
 		if err := TimezoneProblem(tz); err != nil {
 			if decl.Timezone == "" {
@@ -112,6 +113,7 @@ func (p *Provider) buildService(proj *model.Project, t timer) ([]byte, error) {
 		"Timezone":    t.Timezone,
 		"ExecStart":   ExecStart(t.Command),
 		"Log":         t.Log,
+		"EnvFile":     t.EnvFile,
 	})
 	if err != nil {
 		return nil, err
@@ -643,7 +645,7 @@ func (p *Provider) GeneratedFiles(proj *model.Project) []string {
 			files = append(files, path)
 		}
 	}
-	for _, c := range proj.Spec.Crons {
+	for _, c := range proj.ExpandedCrons() {
 		links = append(links, filepath.Join(p.timersWants(), TimerUnit(proj.ID(), c.Name)))
 		add(filepath.Join(p.Paths.SystemdDir(), ServiceUnit(proj.ID(), c.Name)))
 		add(filepath.Join(p.Paths.SystemdDir(), TimerUnit(proj.ID(), c.Name)))

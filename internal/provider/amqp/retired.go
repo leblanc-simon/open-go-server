@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -126,7 +127,7 @@ type ObsoleteUser struct {
 // leftovers énumère, d'après les secrets du projet, les vhosts et comptes qu'ogs
 // a créés pour lui et que la déclaration ne désigne plus, ainsi que les traces
 // de déclaration.
-func (p *Provider) leftovers(project string, spec *model.AMQP) (vhosts, users, traces []string, err error) {
+func (p *Provider) leftovers(project string, decls []*model.AMQP) (vhosts, users, traces []string, err error) {
 	if p.Store == nil {
 		return nil, nil, nil, nil
 	}
@@ -138,14 +139,14 @@ func (p *Provider) leftovers(project string, spec *model.AMQP) (vhosts, users, t
 		switch {
 		case strings.HasPrefix(n, VhostMarker("")):
 			v := strings.TrimPrefix(n, VhostMarker(""))
-			if spec == nil || v != spec.Vhost {
+			if !slices.ContainsFunc(decls, func(d *model.AMQP) bool { return d.Vhost == v }) {
 				vhosts = append(vhosts, v)
 			}
 		case strings.HasPrefix(n, DeclaredMarker("")):
 			traces = append(traces, strings.TrimPrefix(n, DeclaredMarker("")))
 		case strings.HasPrefix(n, userSecretPrefix):
 			u := strings.TrimPrefix(n, userSecretPrefix)
-			if spec == nil || u != spec.User {
+			if !slices.ContainsFunc(decls, func(d *model.AMQP) bool { return d.User == u }) {
 				users = append(users, u)
 			}
 		}
@@ -161,7 +162,7 @@ func (p *Provider) leftovers(project string, spec *model.AMQP) (vhosts, users, t
 // spec.amqp. Une lecture qui échoue vaut absence : rien n'est retiré sur un
 // keystore illisible.
 func (p *Provider) HasLeftovers(proj *model.Project) bool {
-	vhosts, users, _, err := p.leftovers(proj.ID(), proj.Spec.AMQP)
+	vhosts, users, _, err := p.leftovers(proj.ID(), proj.AMQPDeclarations())
 	return err == nil && len(vhosts)+len(users) > 0
 }
 
@@ -202,8 +203,13 @@ func (p *Provider) contestedBy(project, secret string, declares func(*model.AMQP
 		return "(parc illisible)"
 	}
 	for _, other := range all {
-		if other.ID() != project && other.Spec.AMQP != nil && declares(other.Spec.AMQP) {
-			return other.ID()
+		if other.ID() == project {
+			continue
+		}
+		for _, d := range other.AMQPDeclarations() {
+			if declares(d) {
+				return other.ID()
+			}
 		}
 	}
 	return ""
@@ -606,18 +612,23 @@ func (p *Provider) DropProject(ctx context.Context, proj *model.Project) DropRep
 	var rep DropReport
 	warn := func(format string, args ...any) { rep.Warnings = append(rep.Warnings, fmt.Sprintf(format, args...)) }
 	project := proj.ID()
-	spec := proj.Spec.AMQP
-	vhosts, users, traces, err := p.leftovers(project, spec)
+	// Un vhost et un compte par instance d'un projet multi-instances (D143).
+	decls := proj.AMQPDeclarations()
+	vhosts, users, traces, err := p.leftovers(project, decls)
 	if err != nil {
 		warn("secrets amqp du projet illisibles : %v", err)
 	}
-	if spec == nil && len(vhosts)+len(users)+len(traces) == 0 {
+	if len(decls) == 0 && len(vhosts)+len(users)+len(traces) == 0 {
 		return rep
 	}
 	// Sans accès au broker et sans aucune preuve, ogs n'a rien créé pour le
 	// projet : il n'y a rien à retirer, ni à signaler.
-	proved := len(vhosts)+len(users) > 0 ||
-		spec != nil && (p.sealed(project, VhostMarker(spec.Vhost)) || p.sealed(project, userSecretPrefix+spec.User))
+	proved := len(vhosts)+len(users) > 0
+	for _, spec := range decls {
+		if p.sealed(project, VhostMarker(spec.Vhost)) || p.sealed(project, userSecretPrefix+spec.User) {
+			proved = true
+		}
+	}
 	if p.Client == nil && !proved {
 		for _, t := range traces {
 			if err := p.Store.DeleteSecret(project, DeclaredMarker(t)); err != nil {
@@ -631,7 +642,7 @@ func (p *Provider) DropProject(ctx context.Context, proj *model.Project) DropRep
 		err = obs.Unavailable
 	}
 	if err != nil {
-		if spec != nil {
+		for _, spec := range decls {
 			warn("vhost amqp %s et compte %s conservés : %v", spec.Vhost, spec.User, err)
 		}
 		for _, v := range vhosts {
@@ -648,15 +659,22 @@ func (p *Provider) DropProject(ctx context.Context, proj *model.Project) DropRep
 		}
 	}
 	kept := map[string]bool{}
-	if spec != nil {
+	observed := append([]Observed{obs}, obs.Instances...)
+	for i, spec := range decls {
+		if i >= len(observed) {
+			warn("vhost amqp %s et compte %s conservés : non observés", spec.Vhost, spec.User)
+			kept[spec.Vhost] = true
+			continue
+		}
+		o := observed[i]
 		switch {
-		case !obs.VhostOwned():
+		case !o.VhostOwned():
 			kept[spec.Vhost] = true
 			warn("vhost amqp %s conservé : ogs ne l'a pas créé (aucune marque scellée)", spec.Vhost)
-		case obs.VhostExists:
+		case o.VhostExists:
 			if err := p.Client.DeleteVhost(ctx, spec.Vhost); err != nil {
 				kept[spec.Vhost] = true
-				warn("suppression du vhost amqp : %v", err)
+				warn("suppression du vhost amqp %s : %v", spec.Vhost, err)
 				break
 			}
 			rep.Removed = append(rep.Removed, "vhost amqp "+spec.Vhost)
@@ -688,18 +706,25 @@ func (p *Provider) DropProject(ctx context.Context, proj *model.Project) DropRep
 		}
 	}
 	// Une trace sans vhost qu'ogs garde n'a plus rien à retracer.
+	declared := func(vhost string) bool {
+		return slices.ContainsFunc(decls, func(d *model.AMQP) bool { return d.Vhost == vhost })
+	}
 	for _, t := range traces {
-		if !kept[t] && (spec == nil || t != spec.Vhost) && !contains(vhosts, t) {
+		if !kept[t] && !declared(t) && !contains(vhosts, t) {
 			drop(DeclaredMarker(t))
 		}
 	}
-	if spec != nil {
+	for i, spec := range decls {
+		if i >= len(observed) {
+			continue
+		}
+		o := observed[i]
 		switch {
-		case !obs.UserOwned():
+		case !o.UserOwned():
 			warn("compte amqp %s conservé : ogs ne l'a pas créé (aucun mot de passe scellé)", spec.User)
-		case obs.UserExists:
+		case o.UserExists:
 			if err := p.Client.DeleteUser(ctx, spec.User); err != nil {
-				warn("suppression du compte amqp : %v", err)
+				warn("suppression du compte amqp %s : %v", spec.User, err)
 				break
 			}
 			rep.Removed = append(rep.Removed, "compte amqp "+spec.User)

@@ -17,3 +17,7 @@ listen.allowed_clients = 127.0.0.1
 {{- range $key := sorted .Env }}
 env[{{ $key }}] = {{ fpmEnv (index $.Env $key) }}
 {{- end }}
+{{- if .Include }}
+; Variables de l'instance, secrets compris (D143) : lisibles de root seul.
+include = {{ .Include }}
+{{- end }}

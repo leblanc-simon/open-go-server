@@ -142,7 +142,14 @@ func (p *Provider) unitContext(proj *model.Project, svc model.Service) (map[stri
 		}
 		return fallback
 	}
-	transport := params("transport", svc.Name)
+	// Un service dérivé d'une instance (D143) garde le transport de sa
+	// déclaration : son nom porte en plus celui de l'instance.
+	base := strings.TrimSuffix(svc.Name, "-"+svc.Instance)
+	transport := params("transport", base)
+	envFile := ""
+	if svc.Instance != "" {
+		envFile = p.Paths.InstanceEnvFile(proj.ID(), svc.Instance)
+	}
 	interpreter := filepath.Join(model.BinDir(proj.Spec.Layout.Root), "php")
 	env := map[string]string{}
 	at, err := proj.AppType()
@@ -177,6 +184,7 @@ func (p *Provider) unitContext(proj *model.Project, svc model.Service) (map[stri
 		"StopTimeout":    params("stopTimeout", "60"),
 		"Command":        params("command", ""),
 		"Environment":    env,
+		"EnvFile":        envFile,
 		"RunDir":         p.Paths.ProjectRunDir(proj.ID()),
 		// Un socket Unix est créé en 0777 & ~umask : sans ce réglage il sortirait
 		// en 0755, dépourvu du bit d'écriture pour le groupe, et www-data ne
@@ -251,7 +259,7 @@ func (p *Provider) Plan(_ context.Context, proj *model.Project, obs Observed) ([
 	// quoi l'unité existerait sans que rien ne la lance, et l'attente de
 	// disponibilité échouerait en accusant l'application.
 	appInstances := appServiceInstances(proj)
-	if len(proj.Spec.Services) == 0 && appInstances == 0 {
+	if len(proj.ExpandedServices()) == 0 && appInstances == 0 {
 		return p.cleanupSteps(proj, obs)
 	}
 	var steps []*engine.Step
@@ -281,7 +289,7 @@ func (p *Provider) Plan(_ context.Context, proj *model.Project, obs Observed) ([
 
 	// 2. Les modèles d'unité.
 	wanted := map[string]bool{}
-	for _, svc := range proj.Spec.Services {
+	for _, svc := range proj.ExpandedServices() {
 		svc := svc
 		content, err := p.Build(proj, svc)
 		if err != nil {
@@ -408,7 +416,7 @@ func (p *Provider) staleSteps(proj *model.Project, withTarget bool) ([]*engine.S
 		return nil, err
 	}
 	declared := map[string]bool{}
-	for _, svc := range proj.Spec.Services {
+	for _, svc := range proj.ExpandedServices() {
 		declared[filepath.Join(p.Paths.SystemdDir(), ServiceName(proj.ID(), svc.Name))] = true
 	}
 	// Le fichier de l'application supervisée n'est jamais un modèle obsolète,
@@ -931,7 +939,7 @@ func BrokerTemplate(tmpl string) bool {
 // exclu : sa commande est libre, et rien ne dit qu'elle lit une file.
 func BrokerServices(proj *model.Project) []string {
 	var out []string
-	for _, s := range proj.Spec.Services {
+	for _, s := range proj.ExpandedServices() {
 		if BrokerTemplate(s.Template) {
 			out = append(out, s.Name)
 		}

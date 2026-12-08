@@ -20,6 +20,10 @@ WorkingDirectory={{ .Workdir }}
 {{- range $key := sorted .Environment }}
 Environment={{ systemdEnv $key (index $.Environment $key) }}
 {{- end }}
+{{- if .EnvFile }}
+# Variables de l'instance (D143), secrets compris : lues par systemd, en root.
+EnvironmentFile={{ .EnvFile }}
+{{- end }}
 ExecStart={{ .Interpreter }} {{ .Console }} rabbitmq:consumer {{ .Transport }} \
   --messages={{ .Limit }} --memory-limit={{ .MemoryLimitMiB }} -v
 Restart=always

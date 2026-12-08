@@ -402,8 +402,16 @@ func (p *Provider) Build(proj *model.Project, pool model.Pool) (*PoolPlan, error
 		listen = fmt.Sprintf("127.0.0.1:%d", num)
 	}
 	settings, env := resolved.Settings, resolved.Env
+	// Le pool d'une instance inclut le fichier de ses variables (D143), en
+	// 0600 sous /etc/ogs/env : le pool, en 0644, ne porte aucun secret. FPM ne
+	// fait que l'avertir tant qu'il manque.
+	include := ""
+	if pool.Instance != "" {
+		include = p.Paths.InstanceFPMFile(proj.ID(), pool.Instance)
+	}
 
 	body, err := p.Templates.Render("php/pool.conf", map[string]any{
+		"Include":    include,
 		"Project":    proj.ID(),
 		"Name":       name,
 		"Version":    pool.Version,

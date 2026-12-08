@@ -85,6 +85,10 @@ type Observed struct {
 	// pour le projet et que la déclaration ne désigne plus (D100).
 	ObsoleteVhosts []ObsoleteVhost
 	ObsoleteUsers  []ObsoleteUser
+	// Instances porte l'observation des vhosts des instances suivantes d'un
+	// projet multi-instances (D143), dans l'ordre de AMQPDeclarations : celle-ci
+	// décrit le premier. Les vhosts et comptes obsolètes ne sont relevés qu'ici.
+	Instances []Observed
 }
 
 // VhostMarker nomme le secret qui marque un vhost créé par ogs. Sa valeur est le
@@ -120,19 +124,46 @@ func (o Observed) Legacy() bool {
 // restée hors d'ogs.
 func (o Observed) Owned() bool { return o.VhostOwned() && o.UserOwned() }
 
-// Observe inspecte le broker.
+// Observe inspecte le broker : le vhost de chaque déclaration du projet — un par
+// instance d'un projet multi-instances (D143) —, et ce que les déclarations ne
+// désignent plus.
 func (p *Provider) Observe(ctx context.Context, proj *model.Project) (Observed, error) {
+	decls := proj.AMQPDeclarations()
+	var first *model.AMQP
+	if len(decls) > 0 {
+		first = decls[0]
+	}
+	obs, err := p.observe(ctx, proj, first, decls, true)
+	if err != nil || obs.Unavailable != nil || len(decls) < 2 {
+		return obs, err
+	}
+	for _, d := range decls[1:] {
+		o, err := p.observe(ctx, proj, d, decls, false)
+		if err != nil {
+			return obs, err
+		}
+		obs.Instances = append(obs.Instances, o)
+	}
+	return obs, nil
+}
+
+// observe inspecte le vhost d'une déclaration ; withObsolete y ajoute ce que
+// l'ensemble des déclarations ne désigne plus.
+func (p *Provider) observe(ctx context.Context, proj *model.Project, spec *model.AMQP,
+	decls []*model.AMQP, withObsolete bool) (Observed, error) {
 	obs := Observed{
 		Exchanges: map[string]Exchange{},
 		Queues:    map[string]Queue{},
 		Policies:  map[string]Policy{},
 	}
-	spec := proj.Spec.AMQP
 	// Les vhosts et comptes qu'ogs a créés pour le projet et que la déclaration
 	// ne désigne plus se connaissent par ses secrets (D100), spec.amqp retiré
 	// compris. Un keystore illisible n'en fait connaître aucun : rien n'est alors
 	// retiré.
-	oldVhosts, oldUsers, _, _ := p.leftovers(proj.ID(), spec)
+	var oldVhosts, oldUsers []string
+	if withObsolete {
+		oldVhosts, oldUsers, _, _ = p.leftovers(proj.ID(), decls)
+	}
 	if spec == nil && len(oldVhosts)+len(oldUsers) == 0 {
 		return obs, nil
 	}
@@ -243,10 +274,39 @@ func (p *Provider) Observe(ctx context.Context, proj *model.Project) (Observed, 
 	return obs, nil
 }
 
-// Plan calcule les étapes du vhost, dans l'ordre des dépendances : vhost,
-// utilisateur, permissions, exchanges, queues, bindings, policies.
+// Plan calcule les étapes de chaque vhost déclaré — un par instance d'un projet
+// multi-instances (D143) —, puis le retrait de ce que les déclarations ne
+// désignent plus.
 func (p *Provider) Plan(ctx context.Context, proj *model.Project, obs Observed) ([]*engine.Step, error) {
-	spec := proj.Spec.AMQP
+	decls := proj.AMQPDeclarations()
+	var first *model.AMQP
+	if len(decls) > 0 {
+		first = decls[0]
+	}
+	steps, err := p.plan(ctx, proj, first, obs)
+	if err != nil || len(decls) < 2 {
+		return steps, err
+	}
+	for i, d := range decls[1:] {
+		o := Observed{Unavailable: obs.Unavailable}
+		if obs.Unavailable == nil {
+			if i >= len(obs.Instances) {
+				return nil, fmt.Errorf("vhost amqp %s non observé", d.Vhost)
+			}
+			o = obs.Instances[i]
+		}
+		more, err := p.plan(ctx, proj, d, o)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, more...)
+	}
+	return steps, nil
+}
+
+// plan calcule les étapes d'un vhost, dans l'ordre des dépendances : vhost,
+// utilisateur, permissions, exchanges, queues, bindings, policies.
+func (p *Provider) plan(ctx context.Context, proj *model.Project, spec *model.AMQP, obs Observed) ([]*engine.Step, error) {
 	if spec == nil {
 		// La déclaration ne porte plus d'AMQP : ce qu'ogs avait créé pour le
 		// projet se retire comme un vhost ou un compte remplacés (D100).

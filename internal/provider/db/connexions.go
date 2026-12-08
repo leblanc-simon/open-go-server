@@ -35,7 +35,7 @@ const (
 // la somme des pm.max_children résolus des pools.
 func ConnectionBudget(proj *model.Project, phpWorkers int) int {
 	base := phpWorkers
-	for _, svc := range proj.Spec.Services {
+	for _, svc := range proj.ExpandedServices() {
 		if svc.Enabled != nil && !*svc.Enabled {
 			continue
 		}
@@ -44,7 +44,7 @@ func ConnectionBudget(proj *model.Project, phpWorkers int) int {
 	if at, err := proj.AppType(); err == nil && at.Runtime != "" {
 		base += max(proj.Spec.App.Instances, 1) * runtimeInstanceConnections
 	}
-	for _, job := range proj.Spec.Crons {
+	for _, job := range proj.ExpandedCrons() {
 		if job.Enabled == nil || *job.Enabled {
 			base++
 		}

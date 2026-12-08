@@ -1409,6 +1409,59 @@ func (p *Provider) Env(ctx context.Context, proj *model.Project) ([]EnvEntry, er
 	return out, nil
 }
 
+// InstanceSecrets rend les chaînes de connexion d'une instance (D143) : la
+// DATABASE_URL de sa base, le MESSENGER_TRANSPORT_DSN de son vhost AMQP. missing
+// nomme celles qui n'ont pas pu être construites — mot de passe pas encore
+// scellé, moteur injoignable —, avec leur cause.
+func (p *Provider) InstanceSecrets(ctx context.Context, proj *model.Project, instance string) (map[string]string, []string) {
+	vars := map[string]string{}
+	var missing []string
+	if decl, ok := proj.InstanceDatabase(instance); ok {
+		dsn, err := p.instanceDSN(ctx, proj, decl)
+		if err != nil {
+			missing = append(missing, fmt.Sprintf("%s (%v)", model.DatabaseURLVar, err))
+		} else {
+			vars[model.DatabaseURLVar] = dsn
+		}
+	}
+	if spec := proj.InstanceAMQP(instance); spec != nil {
+		password, err := p.Password(proj.ID(), "amqp", spec.User)
+		if err != nil {
+			missing = append(missing, fmt.Sprintf("%s (mot de passe de %s non scellé)", model.MessengerDSNVar, spec.User))
+		} else {
+			vars[model.MessengerDSNVar] = AMQPDSN(p.AMQPHost, p.AMQPPort, spec.User, password, spec.Vhost)
+		}
+	}
+	return vars, missing
+}
+
+func (p *Provider) instanceDSN(ctx context.Context, proj *model.Project, decl model.Database) (string, error) {
+	password, err := p.Password(proj.ID(), decl.Engine, decl.User)
+	if err != nil {
+		return "", fmt.Errorf("mot de passe de %s non scellé", decl.User)
+	}
+	client, err := p.clientFor(decl)
+	if err != nil {
+		return "", err
+	}
+	endpoint, err := client.Endpoint(ctx)
+	if err != nil {
+		return "", err
+	}
+	return DSN(endpoint, decl.Name, decl.User, password)
+}
+
+// InstanceDatabase construit la base d'une instance (D143) : « <base du
+// projet>_<instance> », préfixe de groupe compris (D135), sous le compte
+// « <id>_<instance> ».
+func InstanceDatabase(proj *model.Project, engine, instance string) model.Database {
+	d := DefaultDatabase(proj, engine)
+	d.Name += "_" + instance
+	d.User += "_" + instance
+	d.Instance = instance
+	return d
+}
+
 // DefaultDatabase construit la déclaration de base par défaut d'un projet : tout
 // porte l'identifiant du projet (D23), la base préfixée par son groupe (D135) —
 // le compte jamais, borné à 32 caractères qu'un identifiant peut déjà atteindre.

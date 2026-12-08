@@ -16,6 +16,10 @@ Group={{ .Group }}
 Environment=TZ={{ .Timezone }}
 Environment=SHELL=/bin/sh
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+{{- if .EnvFile }}
+# Variables de l'instance (D143), secrets compris : lues par systemd, en root.
+EnvironmentFile={{ .EnvFile }}
+{{- end }}
 ExecStart={{ .ExecStart }}
 # Le journal est ouvert par systemd, en root, avant le changement d'identité :
 # il vit dans le répertoire des journaux du projet, chaîne entièrement root

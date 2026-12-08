@@ -89,6 +89,9 @@ type job struct {
 	Log      string
 	Enabled  bool
 	LockPath string
+	// EnvFile est le fichier des variables de l'instance d'une tâche dérivée
+	// (D143), vide sinon.
+	EnvFile string
 	// Legacy est le nom nu résolu dans le répertoire de travail par
 	// compatibilité (D101), vide sinon.
 	Legacy string
@@ -101,8 +104,9 @@ type job struct {
 func (p *Provider) jobs(proj *model.Project) ([]job, error) {
 	runDir := p.Paths.ProjectRunDir(proj.ID())
 	logDir := proj.Spec.Layout.LogDir
-	out := make([]job, 0, len(proj.Spec.Crons))
-	for _, decl := range proj.Spec.Crons {
+	crons := proj.ExpandedCrons()
+	out := make([]job, 0, len(crons))
+	for _, decl := range crons {
 		if decl.Name == "" {
 			return nil, fmt.Errorf("projet %s : tâche sans nom", proj.ID())
 		}
@@ -118,8 +122,13 @@ func (p *Provider) jobs(proj *model.Project) ([]job, error) {
 		// fichier est pré-créé par root dans le répertoire des journaux du projet.
 		logFile = filepath.Join(logDir, filepath.Base(logFile))
 		enabled := decl.Enabled == nil || *decl.Enabled
+		envFile := ""
+		if decl.Instance != "" {
+			envFile = p.Paths.InstanceEnvFile(proj.ID(), decl.Instance)
+		}
 		out = append(out, job{
-			Name: decl.Name, Schedule: strings.TrimSpace(decl.Schedule),
+			EnvFile: envFile,
+			Name:    decl.Name, Schedule: strings.TrimSpace(decl.Schedule),
 			Command: command, Log: logFile, Enabled: enabled,
 			LockPath:    filepath.Join(runDir, decl.Name+".lock"),
 			Legacy:      legacy,

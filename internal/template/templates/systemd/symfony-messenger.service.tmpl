@@ -18,6 +18,10 @@ WorkingDirectory={{ .Workdir }}
 {{- range $key := sorted .Environment }}
 Environment={{ systemdEnv $key (index $.Environment $key) }}
 {{- end }}
+{{- if .EnvFile }}
+# Variables de l'instance (D143), secrets compris : lues par systemd, en root.
+EnvironmentFile={{ .EnvFile }}
+{{- end }}
 # L'interpréteur passe par le lien géré : une bascule de version PHP ne réécrit
 # aucune unité (D30).
 ExecStart={{ .Interpreter }} {{ .Console }} messenger:consume {{ .Transport }} \
