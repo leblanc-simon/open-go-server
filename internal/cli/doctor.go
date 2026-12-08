@@ -279,7 +279,7 @@ func cronFailureChecks(ctx context.Context, provs *providers, projects []*model.
 		if err != nil || !obs.Live {
 			continue
 		}
-		for _, c := range p.Spec.Crons {
+		for _, c := range p.ExpandedCrons() {
 			service, timer := cron.ServiceUnit(p.ID(), c.Name), cron.TimerUnit(p.ID(), c.Name)
 			if obs.Failed[service] {
 				add("tâches planifiées", "avertissement",

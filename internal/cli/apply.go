@@ -101,6 +101,20 @@ func (a *App) buildPlan(ctx context.Context, provs *providers, p *model.Project)
 		}
 	}
 
+	// Les variables des instances (D143) relisent les mots de passe des bases
+	// et du broker, et précèdent les pools qui en incluent le fichier.
+	instSteps, err := provs.Instance.Plan(ctx, p)
+	if err != nil {
+		var owned *fs.OwnerError
+		if errors.As(err, &owned) {
+			return nil, wrap(CodeConflict, err)
+		}
+		return nil, wrap(CodeError, err)
+	}
+	for _, s := range instSteps {
+		plan.Add(s)
+	}
+
 	at, err := p.AppType()
 	if err != nil {
 		return nil, exitf(CodeValidation, "%s", err)
@@ -301,6 +315,15 @@ func (a *App) buildPlan(ctx context.Context, provs *providers, p *model.Project)
 	for _, s := range stale {
 		plan.Add(s)
 	}
+	// Les variables d'une instance retirée partent une fois son pool et ses
+	// unités retirés, qui les désignaient.
+	instStale, err := provs.Instance.PlanStale(p)
+	if err != nil {
+		return nil, wrap(CodeError, err)
+	}
+	for _, s := range instStale {
+		plan.Add(s)
+	}
 
 	// Clés DKIM (D69). Elles ne dépendent de rien de ce qui précède, et rien n'en
 	// dépend dans le projet : les tables qui les désignent sont au plan global,
@@ -322,7 +345,7 @@ func (a *App) buildPlan(ctx context.Context, provs *providers, p *model.Project)
 	// instances, dont le nombre vient d'être arrêté. Une application supervisée y
 	// donne droit autant qu'un service déclaré : son propriétaire doit pouvoir la
 	// redémarrer après un déploiement, c'est même le cas d'usage principal.
-	if len(p.Spec.Services) > 0 || p.Spec.Sudo != nil || appprov.Applies(p) {
+	if len(p.ExpandedServices()) > 0 || p.Spec.Sudo != nil || appprov.Applies(p) {
 		sudoStep, err := provs.Sudoers.Plan(ctx, p, unitObs.Instances)
 		if err != nil {
 			return nil, wrap(CodeValidation, err)

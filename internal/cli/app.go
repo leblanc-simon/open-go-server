@@ -25,6 +25,7 @@ import (
 	"leblanc.io/open-go-server/internal/provider/cron"
 	"leblanc.io/open-go-server/internal/provider/db"
 	"leblanc.io/open-go-server/internal/provider/firewall"
+	"leblanc.io/open-go-server/internal/provider/instance"
 	"leblanc.io/open-go-server/internal/provider/logrotate"
 	"leblanc.io/open-go-server/internal/provider/mail"
 	"leblanc.io/open-go-server/internal/provider/monitoring"
@@ -641,6 +642,7 @@ type providers struct {
 	Monitoring *monitoring.Provider
 	Mail       *mail.Provider
 	Firewall   *firewall.Provider
+	Instance   *instance.Provider
 	Engine     web.Engine
 }
 
@@ -752,6 +754,7 @@ func (a *App) buildProviders() (*providers, error) {
 			Store: a.Store, Keys: a.Keys, Force: a.Force,
 		},
 		Firewall: fw,
+		Instance: &instance.Provider{Paths: a.Paths, Force: a.Force, Secrets: dbProv.InstanceSecrets},
 		Engine:   eng,
 	}, nil
 }

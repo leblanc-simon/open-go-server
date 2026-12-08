@@ -106,6 +106,7 @@ func NewRootCommand() *cobra.Command {
 		newMyCommand(app),
 		newCronCommand(app),
 		newSiteCommand(app),
+		newInstanceCommand(app),
 		newStatusCommand(app),
 		newTUICommand(app),
 		newImportCommand(app),

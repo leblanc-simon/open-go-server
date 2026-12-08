@@ -174,8 +174,8 @@ func serviceNames(app *App, id string) []string {
 	if p == nil {
 		return nil
 	}
-	out := make([]string, 0, len(p.Spec.Services))
-	for _, s := range p.Spec.Services {
+	out := make([]string, 0, len(p.ExpandedServices()))
+	for _, s := range p.ExpandedServices() {
 		out = append(out, s.Name)
 	}
 	return out

@@ -2,13 +2,16 @@ package cli
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	appprov "leblanc.io/open-go-server/internal/provider/app"
+	"leblanc.io/open-go-server/internal/provider/db"
 	"leblanc.io/open-go-server/internal/provider/monitoring"
 )
 
@@ -110,12 +113,15 @@ func newSecretsShowCommand(app *App) *cobra.Command {
 }
 
 func newSecretsEnvCommand(app *App) *cobra.Command {
-	return &cobra.Command{
+	var instanceName string
+	cmd := &cobra.Command{
 		Use:   "env <id>",
 		Short: "Émettre les chaînes de connexion applicatives",
 		Long: "Produit les variables d'environnement prêtes à être reprises dans le .env de\n" +
 			"l'application : DATABASE_URL pour la base principale, MESSENGER_TRANSPORT_DSN\n" +
-			"pour le transport AMQP.",
+			"pour le transport AMQP.\n\n" +
+			"Un projet multi-instances (D143) les reçoit déjà, instance par instance, de\n" +
+			"/etc/ogs/env/<id>.<instance>.env : --instance les affiche pour l'une d'elles.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := app.loadProject(args[0])
@@ -130,9 +136,27 @@ func newSecretsEnvCommand(app *App) *cobra.Command {
 				return err
 			}
 			defer provs.close()
-			entries, err := provs.DB.Env(cmd.Context(), p)
-			if err != nil {
-				return exitf(CodeDependency, "%v", err)
+			var entries []db.EnvEntry
+			switch {
+			case p.HasInstances():
+				if _, ok := p.InstanceNamed(instanceName); !ok {
+					return exitf(CodeUsage, "le projet %s est multi-instances : préciser --instance (%s)",
+						p.ID(), strings.Join(p.InstanceNames(), ", "))
+				}
+				vars, missing := provs.DB.InstanceSecrets(cmd.Context(), p, instanceName)
+				for _, m := range missing {
+					app.warnf("⚠ %s indisponible\n", m)
+				}
+				for _, k := range slices.Sorted(maps.Keys(vars)) {
+					entries = append(entries, db.EnvEntry{Name: k, Value: vars[k]})
+				}
+			case instanceName != "":
+				return exitf(CodeUsage, "le projet %s ne déclare aucune instance", p.ID())
+			default:
+				entries, err = provs.DB.Env(cmd.Context(), p)
+				if err != nil {
+					return exitf(CodeDependency, "%v", err)
+				}
 			}
 			if len(entries) == 0 {
 				app.printf("aucune chaîne de connexion : le projet ne déclare ni base ni transport\n")
@@ -148,6 +172,8 @@ func newSecretsEnvCommand(app *App) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&instanceName, "instance", "", "instance d'un projet multi-instances (D143)")
+	return cmd
 }
 
 // warnAdoptedPassword avertit, sur la sortie d'erreur, que le mot de passe d'un

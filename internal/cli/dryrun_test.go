@@ -279,7 +279,11 @@ func casDryRunParCommande(secret, certImport, keyImport string) map[string]casDr
 			"--dry-run : le certificat serait écrit"},
 		"ogs cron add": {[]string{"cron", "add", "shopfr", "nettoyage", "--schedule", "0 4 * * *",
 			"--command", "bin/console app:nettoyage"}, "--dry-run : tâche nettoyage"},
-		"ogs db add":            {[]string{"db", "add", "certfr", "--engine", "postgres"}, "--dry-run : la base postgres"},
+		"ogs db add": {[]string{"db", "add", "certfr", "--engine", "postgres"}, "--dry-run : la base postgres"},
+		"ogs instance add": {[]string{"instance", "add", "multifr", "trois", "trois.multi.fr"},
+			"--dry-run : l'instance trois (trois.multi.fr) serait déclarée"},
+		"ogs instance remove": {[]string{"instance", "remove", "multifr", "deux"},
+			"--dry-run : l'instance deux serait retirée"},
 		"ogs firewall apply":    {[]string{"firewall", "apply", "--yes"}, "--dry-run : rien n'a été appliqué"},
 		"ogs harden":            {[]string{"harden", "--apply", "--yes"}, "--dry-run : rien n'a été restreint"},
 		"ogs import adopt":      {[]string{"import", "adopt", "boutiquefr", "--yes"}, "boutiquefr.yaml serait écrit"},
@@ -303,6 +307,7 @@ func casDryRunParCommande(secret, certImport, keyImport string) map[string]casDr
 		"ogs cron list":              {args: []string{"cron", "list"}},
 		"ogs cron logs":              {args: []string{"cron", "logs", "shopfr", "app-purge"}},
 		"ogs db list":                {args: []string{"db", "list"}},
+		"ogs instance list":          {args: []string{"instance", "list"}},
 		"ogs diff":                   {args: []string{"diff"}},
 		"ogs doctor":                 {args: []string{"doctor"}},
 		"ogs firewall plan":          {args: []string{"firewall", "plan"}},
@@ -373,6 +378,9 @@ func TestDryRunChaqueCommandeSimuleOuRefuse(t *testing.T) {
 		"--service", "symfony-messenger:async:1", "--cron", "0 3 * * *:bin/console app:purge",
 		"--tls=false", "--yes")
 	h.mustRunPartial("site", "create", "cert.fr", "--kind", "static", "--yes")
+	// Un projet multi-instances (D143), pour « instance add » et « instance remove ».
+	h.mustRunPartial("site", "create", "multi.fr", "--kind", "php-symfony", "--php", "8.5",
+		"--instance", "un=un.multi.fr", "--instance", "deux=deux.multi.fr", "--tls=false", "--yes")
 	h.mustRun("mail", "dkim", "enable", "certfr")
 	h.mustRunPartial("apply", "certfr", "--yes")
 	// Après les créations, pour qu'aucune ne les applique : ufw.yaml, et un site

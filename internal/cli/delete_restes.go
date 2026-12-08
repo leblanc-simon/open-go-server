@@ -250,7 +250,7 @@ func restorableSecret(p *model.Project, name string) bool {
 			}
 		}
 	}
-	if a := p.Spec.AMQP; a != nil {
+	for _, a := range p.AMQPDeclarations() {
 		declared["amqp/"+a.User] = true
 		declared["amqp-vhost/"+a.Vhost] = true
 		declared["amqp-declared/"+a.Vhost] = true

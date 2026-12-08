@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -148,19 +149,27 @@ func newAMQPStatusCommand(app *App) *cobra.Command {
 					warnings = append(warnings, fmt.Sprintf("%s : %v", p.ID(), obs.Unavailable))
 					continue
 				}
-				// Les files d'un homonyme ne sont pas celles du projet : les
-				// afficher sous son nom le ferait croire (D93).
-				if !obs.Owned() {
-					warnings = append(warnings, fmt.Sprintf("%s : vhost %s non créé par ogs (%s), files non "+
-						"affichées", p.ID(), p.Spec.AMQP.Vhost, amqp.ForeignReason(p.Spec.AMQP, obs)))
-					continue
-				}
-				for _, name := range sortedQueueNames(obs.Queues) {
-					q := obs.Queues[name]
-					rows = append(rows, queueRow{
-						Project: p.ID(), Vhost: q.Vhost, Name: q.Name,
-						Type: q.EffectiveType(), Messages: q.Messages, Consumers: q.Consumers,
-					})
+				// Un vhost par instance d'un projet multi-instances (D143).
+				observed := append([]amqp.Observed{obs}, obs.Instances...)
+				for i, spec := range p.AMQPDeclarations() {
+					if i >= len(observed) {
+						break
+					}
+					o := observed[i]
+					// Les files d'un homonyme ne sont pas celles du projet : les
+					// afficher sous son nom le ferait croire (D93).
+					if !o.Owned() {
+						warnings = append(warnings, fmt.Sprintf("%s : vhost %s non créé par ogs (%s), files non "+
+							"affichées", p.ID(), spec.Vhost, amqp.ForeignReason(spec, o)))
+						continue
+					}
+					for _, name := range sortedQueueNames(o.Queues) {
+						q := o.Queues[name]
+						rows = append(rows, queueRow{
+							Project: p.ID(), Vhost: q.Vhost, Name: q.Name,
+							Type: q.EffectiveType(), Messages: q.Messages, Consumers: q.Consumers,
+						})
+					}
 				}
 			}
 			return wrap(CodeError, app.emit("QueueList", rows, warnings, func(tw *tabwriter.Writer) {
@@ -336,11 +345,13 @@ func newAMQPQueueAddCommand(app *App) *cobra.Command {
 }
 
 func newAMQPQueuePurgeCommand(app *App) *cobra.Command {
-	return &cobra.Command{
+	var instanceName string
+	cmd := &cobra.Command{
 		Use:   "purge <id> <file>",
 		Short: "Vider une file",
-		Long:  "Supprime tous les messages en attente. L'opération est irréversible.",
-		Args:  cobra.ExactArgs(2),
+		Long: "Supprime tous les messages en attente. L'opération est irréversible.\n" +
+			"Un projet multi-instances précise l'instance dont le vhost porte la file (--instance).",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := app.loadProject(args[0])
 			if err != nil {
@@ -349,6 +360,19 @@ func newAMQPQueuePurgeCommand(app *App) *cobra.Command {
 			if p.Spec.AMQP == nil {
 				return exitf(CodeUsage, "le projet %s ne déclare pas de transport AMQP", p.ID())
 			}
+			decls := p.AMQPDeclarations()
+			index := 0
+			switch {
+			case p.HasInstances():
+				index = slices.Index(p.InstanceNames(), instanceName)
+				if index < 0 {
+					return exitf(CodeUsage, "le projet %s est multi-instances : préciser --instance (%s)",
+						p.ID(), strings.Join(p.InstanceNames(), ", "))
+				}
+			case instanceName != "":
+				return exitf(CodeUsage, "le projet %s ne déclare aucune instance", p.ID())
+			}
+			spec := decls[index]
 			provs, err := app.certProviders()
 			if err != nil {
 				return err
@@ -361,15 +385,21 @@ func newAMQPQueuePurgeCommand(app *App) *cobra.Command {
 			if obs.Unavailable != nil {
 				return exitf(CodeDependency, "%v", obs.Unavailable)
 			}
+			if index > 0 {
+				if index > len(obs.Instances) {
+					return exitf(CodeError, "vhost amqp %s non observé", spec.Vhost)
+				}
+				obs = obs.Instances[index-1]
+			}
 			// Vider la file d'un vhost qu'ogs n'a pas créé, c'était détruire les
 			// messages de son propriétaire (D93).
 			if !obs.Owned() {
 				return exitf(CodeConflict, "vhost amqp %s : %s — ogs n'y vide aucune file",
-					p.Spec.AMQP.Vhost, amqp.ForeignReason(p.Spec.AMQP, obs))
+					spec.Vhost, amqp.ForeignReason(spec, obs))
 			}
 			queue, ok := obs.Queues[args[1]]
 			if !ok {
-				return exitf(CodeUsage, "aucune file %q dans le vhost %s", args[1], p.Spec.AMQP.Vhost)
+				return exitf(CodeUsage, "aucune file %q dans le vhost %s", args[1], spec.Vhost)
 			}
 			// Le nombre de messages est annoncé avant confirmation : c'est ce que
 			// l'opération va détruire.
@@ -377,7 +407,7 @@ func newAMQPQueuePurgeCommand(app *App) *cobra.Command {
 				"vider la file %s (%d message(s) seront perdus) ?", queue.Name, queue.Messages)); err != nil {
 				return err
 			}
-			if err := provs.AMQP.Client.PurgeQueue(cmd.Context(), p.Spec.AMQP.Vhost, queue.Name); err != nil {
+			if err := provs.AMQP.Client.PurgeQueue(cmd.Context(), spec.Vhost, queue.Name); err != nil {
 				return wrap(CodeError, err)
 			}
 			_ = app.Audit.Record(p.ID(), "amqp/queue/"+queue.Name, "amqp.queue.purge", "ok",
@@ -386,4 +416,6 @@ func newAMQPQueuePurgeCommand(app *App) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&instanceName, "instance", "", "instance d'un projet multi-instances (D143)")
+	return cmd
 }

@@ -179,14 +179,14 @@ func newServiceListCommand(app *App) *cobra.Command {
 			defer provs.close()
 			var rows []serviceRow
 			for _, p := range projects {
-				if len(p.Spec.Services) == 0 {
+				if len(p.ExpandedServices()) == 0 {
 					continue
 				}
 				obs, err := provs.Unit.Observe(cmd.Context(), p)
 				if err != nil {
 					return wrap(CodeError, err)
 				}
-				for _, svc := range p.Spec.Services {
+				for _, svc := range p.ExpandedServices() {
 					declared := svc.Instances
 					if declared <= 0 {
 						declared = 1
@@ -323,7 +323,7 @@ func projectHasService(p *model.Project, name string) bool {
 	if name == appprov.ServiceName && appprov.Applies(p) {
 		return true
 	}
-	for _, s := range p.Spec.Services {
+	for _, s := range p.ExpandedServices() {
 		if s.Name == name {
 			return true
 		}

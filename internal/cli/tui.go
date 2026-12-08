@@ -15,6 +15,7 @@ import (
 	"leblanc.io/open-go-server/internal/engine"
 	"leblanc.io/open-go-server/internal/hook"
 	"leblanc.io/open-go-server/internal/model"
+	"leblanc.io/open-go-server/internal/provider/amqp"
 	"leblanc.io/open-go-server/internal/provider/tls"
 	"leblanc.io/open-go-server/internal/provider/unit"
 	"leblanc.io/open-go-server/internal/spec"
@@ -103,10 +104,10 @@ func (b *tuiBackend) Snapshot(ctx context.Context, p *model.Project) (tui.Snapsh
 	if snapshot.Drift > 0 {
 		snapshot.Health = "dérive"
 	}
-	if len(p.Spec.Services) > 0 {
+	if len(p.ExpandedServices()) > 0 {
 		if obs, err := provs.Unit.Observe(ctx, p); err == nil {
 			active, declared := 0, 0
-			for _, svc := range p.Spec.Services {
+			for _, svc := range p.ExpandedServices() {
 				want := svc.Instances
 				if want <= 0 {
 					want = 1
@@ -124,11 +125,15 @@ func (b *tuiBackend) Snapshot(ctx context.Context, p *model.Project) (tui.Snapsh
 	}
 	if p.Spec.AMQP != nil {
 		if obs, err := provs.AMQP.Observe(ctx, p); err == nil && obs.Unavailable == nil {
-			total := 0
-			for _, q := range obs.Queues {
-				total += q.Messages
+			total, queues := 0, 0
+			// Un vhost par instance d'un projet multi-instances (D143).
+			for _, o := range append([]amqp.Observed{obs}, obs.Instances...) {
+				queues += len(o.Queues)
+				for _, q := range o.Queues {
+					total += q.Messages
+				}
 			}
-			snapshot.Queues = fmt.Sprintf("%d file(s), %d message(s)", len(obs.Queues), total)
+			snapshot.Queues = fmt.Sprintf("%d file(s), %d message(s)", queues, total)
 		}
 	}
 	if ref, ready := provs.TLS.CertificateFor(p); ref != "" {

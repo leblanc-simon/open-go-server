@@ -58,7 +58,10 @@ type siteOptions struct {
 	services   []string
 	crons      []string
 	preset     string
-	apply      bool
+	// instances déclare les instances d'un projet multi-instances (D143),
+	// « nom » ou « nom=domaine[,domaine…] ».
+	instances []string
+	apply     bool
 	// certFile et keyFile désignent un certificat à importer avant le premier
 	// apply (D130).
 	certFile string
@@ -214,6 +217,8 @@ func newSiteCreateCommand(app *App) *cobra.Command {
 	f.StringSliceVar(&opts.crons, "cron", nil,
 		"tâche à déclarer, sous la forme « expression:commande » (répétable)")
 	f.StringVar(&opts.preset, "preset", "", "dimensionnement du pool PHP")
+	f.StringArrayVar(&opts.instances, "instance", nil,
+		"instance d'un projet multi-instances, « nom=domaine[,domaine…] » (répétable) ; « nom » seul sert le host (D143)")
 	f.BoolVar(&opts.apply, "apply", true, "appliquer immédiatement")
 	f.StringVar(&opts.certFile, "cert", "",
 		"certificat émis ailleurs à importer avant le premier apply, chaîne complète PEM (fullchain.pem)")
@@ -285,7 +290,10 @@ func (a *App) buildSite(host string, opts siteOptions) (*model.Project, error) {
 	if opts.database != "" {
 		switch opts.database {
 		case "mysql", "mariadb", "postgres":
-			p.Spec.Databases = []model.Database{db.DefaultDatabase(p, opts.database)}
+			// Un projet multi-instances a une base par instance, posée avec elle.
+			if len(opts.instances) == 0 {
+				p.Spec.Databases = []model.Database{db.DefaultDatabase(p, opts.database)}
+			}
 		default:
 			return nil, exitf(CodeUsage, "moteur %q inconnu (mysql, mariadb ou postgres)", opts.database)
 		}
@@ -309,10 +317,15 @@ func (a *App) buildSite(host string, opts siteOptions) (*model.Project, error) {
 			p.Spec.Web.VHosts[i].TLS = &model.TLS{Enabled: false}
 		}
 	}
-	if opts.selfSigned {
+	if opts.selfSigned && len(opts.instances) == 0 {
 		p.Spec.Certificates = []model.Certificate{{
 			Name: p.ID(), Domains: tlsprov.CertifiedDomains(p), Challenge: "selfsigned",
 		}}
+	}
+	if len(opts.instances) > 0 {
+		if err := a.siteInstances(p, opts); err != nil {
+			return nil, err
+		}
 	}
 	for _, raw := range opts.services {
 		if consumer && (raw == unit.TemplateMessenger || strings.HasPrefix(raw, unit.TemplateMessenger+":")) {
@@ -395,24 +408,26 @@ func (a *App) summarizeSite(p *model.Project) {
 	if at.Docroot != "" {
 		a.printf("  docroot      %s\n", p.Spec.Layout.Docroot)
 	}
+	for _, inst := range p.Spec.Instances {
+		a.printf("  instance     %s (%s)\n", inst.Name, strings.Join(inst.Domains, ", "))
+	}
 	for _, pool := range p.Spec.PHP.Pools {
 		a.printf("  php          %s (pool %s, %s)\n", pool.Version, pool.Name, a.poolPreset(p, pool))
 	}
 	for _, d := range p.Spec.Databases {
 		a.printf("  base         %s %s (utilisateur %s)\n", d.Engine, d.Name, d.User)
 	}
-	if p.Spec.AMQP != nil {
-		a.printf("  transport    vhost %s, files %s\n", p.Spec.AMQP.Vhost,
-			strings.Join(queueNames(p.Spec.AMQP), ", "))
+	for _, spec := range p.AMQPDeclarations() {
+		a.printf("  transport    vhost %s, files %s\n", spec.Vhost, strings.Join(queueNames(spec), ", "))
 	}
-	for _, svc := range p.Spec.Services {
+	for _, svc := range p.ExpandedServices() {
 		state := ""
 		if !isEnabled(svc.Enabled) {
 			state = ", désactivé"
 		}
 		a.printf("  service      %s (%s, %d instance(s)%s)\n", svc.Name, svc.Template, svc.Instances, state)
 	}
-	for _, c := range p.Spec.Crons {
+	for _, c := range p.ExpandedCrons() {
 		state := ""
 		if !isEnabled(c.Enabled) {
 			state = ", désactivée"
@@ -471,6 +486,12 @@ func newSiteCloneCommand(app *App) *cobra.Command {
 			env, err := parseEnv(to)
 			if err != nil {
 				return err
+			}
+			// Une préproduction n'a pas d'instances (D143) : laquelle cloner, avec
+			// quelle base, n'a pas de réponse par défaut.
+			if source.HasInstances() {
+				return exitf(CodeUsage, "%s est multi-instances : « site clone » ne le prend pas en charge (D143)",
+					source.ID())
 			}
 			if env == source.Env() {
 				return exitf(CodeUsage, "le projet %s est déjà en environnement %s", source.ID(), to)

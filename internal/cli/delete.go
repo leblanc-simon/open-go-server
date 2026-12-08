@@ -616,7 +616,7 @@ func (a *App) generatedFiles(provs *providers, p *model.Project) []string {
 		filepath.Join(a.Paths.SystemdDir(), "multi-user.target.wants", unit.TargetName(p.ID())),
 		filepath.Join(a.Paths.SystemdDir(), unit.TargetName(p.ID())),
 	)
-	for _, svc := range p.Spec.Services {
+	for _, svc := range p.ExpandedServices() {
 		files = append(files, filepath.Join(a.Paths.SystemdDir(), unit.ServiceName(p.ID(), svc.Name)))
 	}
 	// L'unité d'une application supervisée : oubliée, elle survivait au projet,
@@ -656,6 +656,8 @@ func (a *App) generatedFiles(provs *providers, p *model.Project) []string {
 			files = append(files, path)
 		}
 	}
+	// Les variables des instances (D143), après les pools qui les incluent.
+	files = append(files, provs.Instance.Files(p)...)
 	return files
 }
 

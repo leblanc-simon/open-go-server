@@ -193,7 +193,7 @@ func newCronListCommand(app *App) *cobra.Command {
 			var rows []cronRow
 			for _, p := range projects {
 				obs, _ := provs.Cron.ObserveTimers(cmd.Context(), p)
-				for _, c := range p.Spec.Crons {
+				for _, c := range p.ExpandedCrons() {
 					enabled := c.Enabled == nil || *c.Enabled
 					tz := cron.Timezone(c, app.Cfg.CronTimezone())
 					row := cronRow{Project: p.ID(), Name: c.Name, Schedule: c.Schedule,

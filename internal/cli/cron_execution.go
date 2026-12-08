@@ -23,8 +23,10 @@ import (
 const cronStopTimeout = 2 * time.Minute
 
 // cronDeclared dit si le projet déclare la tâche.
+// Une tâche d'un projet multi-instances se désigne sous son nom dérivé,
+// « <tâche>-<instance> » (D143).
 func cronDeclared(p *model.Project, name string) bool {
-	for _, c := range p.Spec.Crons {
+	for _, c := range p.ExpandedCrons() {
 		if c.Name == name {
 			return true
 		}

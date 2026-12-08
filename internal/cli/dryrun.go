@@ -61,6 +61,8 @@ var dryRunConducts = map[string]dryRunConduct{
 	"ogs cron add":          dryRunSimulated,
 	"ogs db add":            dryRunSimulated,
 	"ogs firewall apply":    dryRunSimulated, // plan du pare-feu affiché, rien d'exécuté
+	"ogs instance add":      dryRunSimulated, // instance décrite, déclaration non écrite
+	"ogs instance remove":   dryRunSimulated,
 	"ogs harden":            dryRunSimulated, // rapport, et sous --apply les restrictions prévues
 	"ogs import adopt":      dryRunSimulated, // déclaration affichée, non écrite
 	"ogs mail dkim enable":  dryRunSimulated,
@@ -93,6 +95,7 @@ var dryRunConducts = map[string]dryRunConduct{
 	"ogs help":                   dryRunReadOnly,
 	"ogs import scan":            dryRunReadOnly,
 	"ogs import unmanaged":       dryRunReadOnly,
+	"ogs instance list":          dryRunReadOnly,
 	"ogs mail dkim records":      dryRunReadOnly,
 	"ogs mail dkim show":         dryRunReadOnly,
 	"ogs my status":              dryRunReadOnly,

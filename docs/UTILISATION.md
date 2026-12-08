@@ -497,6 +497,54 @@ home ni une base (MySQL ne sait pas renommer une base). Ajouter ou changer `spec
 d'un projet existant fait refuser son plan (code 3), sans gêner les autres projets. Un projet repris par
 `ogs import` n'entre jamais dans un groupe.
 
+### 9. Un même code Symfony pour plusieurs clients : les instances
+
+```sh
+sudo ogs site create app.alpha.example --kind php-symfony --id juris --db mysql \
+  --messenger async --service symfony-messenger:async:2 \
+  --cron "0 3 * * *:bin/console app:purge" \
+  --instance alpha \
+  --instance beta=app.beta.example \
+  --instance gamma=app.gamma.example
+```
+
+Un projet **multi-instances** (D143) a un seul compte, un seul home, un seul `www/` — on déploie une fois —,
+et pour chaque instance :
+
+| | instance `beta` du projet `juris` |
+|---|---|
+| domaines, vhost | `app.beta.example`, vhost `juris_beta` |
+| certificat | `juris-beta`, indépendant des autres |
+| pool PHP | `juris_beta` |
+| base et compte | `juris_beta` |
+| vhost et compte AMQP | `juris_beta` |
+| tâches, services | `<tâche>-beta`, `<service>-beta` : chaque tâche et chaque service tourne une fois par instance |
+| variables | `/etc/ogs/env/juris.beta.env` (tâches, services) et `.fpm.conf` (pool), 0600 root |
+
+`--instance alpha`, sans domaine, sert le host passé à `site create`. Les variables de chaque instance
+arrivent à l'application **par le pool, les tâches et les workers**, jamais par le vhost, lisible de tous :
+`OGS_INSTANCE`, `DATABASE_URL`, `MESSENGER_TRANSPORT_DSN`, et `APP_CACHE_DIR` / `APP_LOG_DIR` sous
+`www/var/instances/<instance>/` — trois instances ne partagent ni cache ni journaux Symfony. Ces
+variables réelles l'emportent sur les fichiers `.env` de Symfony, `.env.local.php` compris.
+
+Variables propres à une instance, et instances ajoutées ou retirées ensuite :
+
+```sh
+sudo ogs instance add juris lebon app.lebon-avocats.fr --env APP_TENANT=lebon
+sudo ogs apply juris
+sudo ogs instance list juris
+sudo ogs instance remove juris lebon     # la base reste : ogs db drop pour la supprimer
+sudo ogs secrets env juris --instance beta
+```
+
+Les variables déclarées vivent dans `spec.instances[].env` (`ogs project edit`). Une tâche ou un service qui
+ne doit tourner qu'une fois pour tout le projet porte `perInstance: false`. Au déploiement, ce qui dépend de
+l'instance — migrations, `cache:clear` sous chaque `APP_CACHE_DIR` — se lance une fois par instance, avec
+les variables de son fichier `.env`.
+
+Limites : réservé au type `php-symfony` ; ni préproduction, ni `site clone`, ni projet repris par
+`ogs import` ; journaux d'erreurs PHP et d'accès communs aux instances.
+
 ## Les services
 
 Un service est un processus long — consommateur de file, worker — que systemd lance, supervise et relance
