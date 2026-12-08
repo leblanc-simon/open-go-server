@@ -12,8 +12,8 @@ Les commits ne mentionnent jamais l'assistance d'un outil d'IA.
 
 ## La référence
 
-[`docs/CAHIER-DES-CHARGES.md`](docs/CAHIER-DES-CHARGES.md) fait autorité : 142 décisions d'architecture
-arbitrées (D1–D142, tableau §2), spécification par module, plan de tests, découpage en lots. **Consulter le
+[`docs/CAHIER-DES-CHARGES.md`](docs/CAHIER-DES-CHARGES.md) fait autorité : 143 décisions d'architecture
+arbitrées (D1–D143, tableau §2), spécification par module, plan de tests, découpage en lots. **Consulter le
 tableau des décisions avant de proposer une architecture** — la plupart des questions « pourquoi pas
 plutôt… ? » y sont déjà tranchées, avec leur raison. Toute décision nouvelle s'y ajoute.
 
@@ -50,12 +50,12 @@ make dev-demo                                   # crée ./dev, deux projets, pla
 
 ### Essais sur système réel
 
-Vingt-trois scénarios conteneurisés éprouvent ce que les tests unitaires ne peuvent pas voir. Ils ont mis au jour
+Vingt-quatre scénarios conteneurisés éprouvent ce que les tests unitaires ne peuvent pas voir. Ils ont mis au jour
 plus de trente défauts invisibles autrement (§18 du cahier des charges) : **y recourir avant de déclarer un
 provider fonctionnel**.
 
 ```sh
-make integration-all       # les vingt-trois, à la suite
+make integration-all       # les vingt-quatre, à la suite
 make integration-nginx     # un seul (voir SCENARIOS dans le Makefile)
 
 # Hors série : rbenv et pyenv compilent depuis les sources (un quart d'heure).
@@ -378,6 +378,13 @@ vide).
   masqués à longueur égale dans la copie comme dans la déclaration, et tout ce qui n'a pas pu être
   neutralisé nommé, code 6. Le venv de la source n'est jamais recopié, la signature DKIM ni les numéros de
   pool imposés ne sont repris, et tout ce que la déclaration pointe est dupliqué, jamais partagé (D123).
+- **Projets multi-instances** (D143, `spec.instances`, `internal/provider/instance`) : un code Symfony, une
+  instance par client — vhost, certificat, pool, base, vhost AMQP propres. Tâches et services se dérivent
+  par instance (`ExpandedCrons`, `ExpandedServices`, `AMQPDeclarations`) : **tout code qui énumère les
+  tâches, les services ou les vhosts AMQP d'un projet passe par ces fonctions**, jamais par `spec.crons`,
+  `spec.services` ou `spec.amqp`. Les variables de chaque instance, secrets compris, vivent dans
+  `/etc/ogs/env/<id>.<instance>.{env,fpm.conf}` en 0600 — `EnvironmentFile=` et `include` du pool —, jamais
+  dans un vhost, un pool ou une unité, tous lisibles de tous.
 - `docs/migrer.sh` migre un ancien serveur vers une machine gérée (D90) : script à part, exécuté sur la
   cible, qui ne touche ogs que par ses commandes. Il a son banc, `test/migration`, lu par `make test`.
 - `internal/tui` : Bubble Tea derrière une interface `Backend`, testable sans terminal.
