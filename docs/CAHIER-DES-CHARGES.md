@@ -225,6 +225,7 @@ Décisions arbitrées et figées pour la v1. Toute remise en cause est une évol
 | D140 | Tâches planifiées : timers systemd, fuseau `Europe/Paris`, heure 2 refusée (**livré** ; révise D12 et D98) | (1) **Chaque tâche de `spec.crons` devient une paire d'unités**, `ogs-<id>-cron-<nom>.service` et `.timer`, à la place de la ligne de `/etc/cron.d/ogs-<id>`. **La déclaration ne change pas** : `schedule` garde ses cinq champs, qu'ogs traduit en `OnCalendar` — deux lignes quand jour du mois et jour de semaine sont tous deux restreints, cron en faisant un OU et systemd un ET. (2) **Fuseau** : `cron.timezone` de config.yaml, **`Europe/Paris` si absent**, surchargé par `spec.crons[].timezone` ; il suffixe chaque `OnCalendar`. Le défaut est **vivant**, comme `php.pool` (D103) : rien n'en est recopié dans une déclaration. Le service reçoit `Environment=TZ=<fuseau>` : `date` dans un script dit l'heure de l'horaire ; PHP garde son `date.timezone`. (3) **Heure 2 refusée** : dans un fuseau autre qu'UTC, un `schedule` dont le champ heure **nomme** 2 — valeur, liste ou plage (`2`, `1-3`, `0,2,4`) — est refusé ; `*` et `*/n` restent admis. Le refus tombe à `ogs cron add` et **au plan du projet visé** (code 3), jamais au chargement du parc ; `doctor` nomme les tâches concernées, et ce contrôle est **livré avant la migration**. (4) **Exécution** : `ExecStart=/bin/sh -c` — `$` doublé, `%` doublé (D117) —, `AccuracySec=1s`, journal par `StandardOutput=append:` dans le fichier de D71, `cd` et `flock` gardés (D98) : `ogs cron run` et le timer s'excluent. `lock: false` reste accepté et le plan le dit **sans effet** : systemd ne relance jamais un service encore actif. (5) **Migration** : le premier apply pose les unités et retire `/etc/cron.d/ogs-<id>` par `removal.File` ; **aucun timer n'est activé tant que ce fichier subsiste** — retouché à la main, il ne part que sous `--force`. Le plan annonce, tâche par tâche, l'ancienne heure (fuseau de la machine) et la nouvelle. (6) **Cycle de vie** : les timers sont retenus à la restauration avec les services (D113), arrêtés et désactivés à la coupure de `project delete` puis rendus à l'abandon (D114), reconnus à leur en-tête (D76), leur activation observée (D105). (7) **Nom des unités** : le nom de la tâche y est échappé comme par `systemd-escape` (`tâche` → `t\xc3\xa2che`) — refuser un nom valide sous cron rendait le code 3 à des déclarations qui tournaient, `site create` tirant le nom de la commande, accents compris | Le cron de Debian ne connaît qu'un fuseau, celui de la machine, et le parc est en UTC : « 3 h » y voulait dire 4 h ou 5 h à Paris selon la saison. Changer le fuseau de la machine décalerait aussi `NOW()` d'un MariaDB en `time_zone=SYSTEM` et l'horodatage de tous les journaux ; `OnCalendar` porte le fuseau tâche par tâche. Les timers donnent en outre la dernière issue et la prochaine échéance de chaque tâche, un état `failed` lisible par `doctor`, et une exécution manuelle par la même unité. **Pourquoi refuser l'heure 2** (mesuré sous systemd 255, `systemd-analyze calendar --base-time`) : au passage à l'heure d'été, une tâche fixée à 02:30 est **sautée sans un mot**, l'échéance suivante étant celle du lendemain ; au retour à l'heure d'hiver elle ne tourne qu'à la première des deux 02:30. **Pourquoi admettre `*` et `*/n`** : `*/5 * * * *` tombe forcément dans la fenêtre, et `0 */2 * * *` est trop courant pour être refusé ; une tâche périodique perd une occurrence au printemps (`*/2` passe de 00:00 à 04:00) et connaît une heure sans exécution à l'automne. **Pourquoi un défaut vivant** : figer `timezone: UTC` dans les déclarations existantes laissait un parc mixte et réécrivait chaque déclaration. **Pourquoi le code 3 au plan, non une étape non critique** : la tâche écartée ne tournerait plus du tout sous un apply en code 6 ; le précédent est le `php:` invalide de D98. **Contreparties** : au premier apply, chaque tâche est réinterprétée en heure de Paris et part **une à deux heures plus tôt** qu'en UTC ; une tâche déclarée à l'heure 2, sans danger en UTC, fait refuser le plan de son projet jusqu'à son déplacement ; à la fin d'une tâche systemd tue tout son cgroup, un processus laissé en arrière-plan compris ; aucune session PAM, donc ni `limits.conf` ni `/etc/environment` ; deux unités par tâche au lieu d'un fichier par projet ; le substitut `systemctl` des conteneurs ne sait pas activer un timer, les scénarios passent par le vrai systemd |
 | D141 | Point d'écoute référencé dans `spec.app.env` | Une valeur de **`spec.app.env`** peut référencer le point d'écoute qu'ogs attribue : **`${PORT}`, `${HOST}`, `${LISTEN_ADDR}`** en mode port, **`${SOCKET_PATH}`** en mode socket, développés **par ogs au rendu de l'unité** (`app.expandEndpoint`), pour tout type supervisé. La déclaration n'est pas réécrite : elle garde la référence, et l'unité suit le port si l'attribution change. Toute autre référence (`${AUTRE}`) reste telle quelle. Une variable que le mode d'écoute ne fournit pas — `${PORT}` sous un socket — fait **échouer le plan du projet**, jamais le chargement du parc. Une variable du point d'écoute déclarée dans `env` reste remplacée par celle d'ogs, comme avant | Une application qui lit son port sous un nom à elle — `MB_JETTY_PORT` pour Metabase — ne recevait que `PORT` et `SERVER_PORT` : elle écoutait sur son port par défaut, que le vhost ne relaie pas, et il fallait recopier à la main le port lu dans l'unité écrite. **Pourquoi ogs et non systemd** : `Environment=` ne développe aucune variable, seul `ExecStart` le fait, et la commande d'un type autre que `custom` n'est pas déclarable. **Pourquoi refuser plutôt que rendre vide** : une variable vide ferait démarrer l'application sur son port par défaut, l'attente de disponibilité échouant sans nommer la cause. **Contrepartie** : une valeur qui portait littéralement `${PORT}` est désormais développée — elle l'était déjà par systemd là où elle passait par `ExecStart` (`$JAVA_OPTS`). Le fichier d'environnement (D75), qu'ogs n'écrit pas, n'est pas concerné |
 | D142 | `ogs cron run` par l'unité, `ogs cron logs` | (1) **`ogs cron run` démarre le service de la tâche** (`systemctl start ogs-<id>-cron-<nom>.service`, qui attend la fin d'un service `oneshot` — `--wait` exigerait le bus D-Bus du système, absent sans le paquet dbus), celui que lance son timer : même `ExecStart`, même identité, même fuseau, même verrou, même cgroup, et la sortie — stdout et stderr — va **dans le journal de la tâche**, relu au fil de l'eau et affiché. Le code de retour suit l'issue : 1 en échec, le code de sortie ou le signal nommés (`Result`, `ExecMainStatus`) ; 7 si le service est déjà en cours (timer ou autre `cron run`) ; 5 si l'unité n'est pas encore écrite (« ogs apply ») ou si systemd n'est pas le gestionnaire du système ; 4 si le fichier au nom de l'unité n'est pas celui de la tâche (en-tête, D76). Une unité qui ne suit plus la déclaration ou retouchée à la main **s'exécute telle quelle** — c'est elle que le timer lancerait —, nommée, code 6. Interrompu (code 9), il **arrête l'unité** hors du contexte annulé — systemd tue tout le cgroup — puis acquitte l'échec (`reset-failed`). (2) **`ogs cron logs <id> <nom> [-n N] [-f]`** affiche les dernières lignes du journal de la tâche — celui de l'unité écrite, sinon celui de la déclaration — et le suit sous `-f`, troncature et rotation comprises ; Ctrl-C rend 9 comme `service logs`. La lecture ne suit aucun lien, n'admet qu'un fichier ordinaire et ne remonte pas au-delà de 8 Mio pour trouver les dernières lignes. Consultation sous `--dry-run`. (3) **Ce qu'écrit le projet est rendu visible avant d'atteindre le terminal de root** : contrôles C0 et C1, DEL, octets hors UTF-8 et contrôles de sens d'écriture deviennent `\xNN` ou `\uNNNN` ; la tabulation, la fin de ligne et le CRLF restent | `cron run` lançait la commande à part, sous `setpriv` : la sortie n'allait pas au journal, stderr était perdu en cas de succès et réduit à sa première ligne en cas d'échec, stdout n'apparaissait qu'à la fin ; l'exécution échappait au cgroup de l'unité (un processus laissé en arrière-plan survivait), à `cron list` et à `doctor`, et une tâche déjà en cours rendait un « échec » muet (R4-20). Aucune commande ne lisait le journal, et `journalctl -u`, que la documentation proposait, n'en montre rien : `StandardOutput=append:` ne passe pas par journald. La sortie de la tâche était recopiée brute sur le terminal de root (S1R-18). **Pourquoi l'unité plutôt qu'un `/bin/sh` reproduit** : c'est la seule façon d'éprouver ce que le timer exécutera, environnement de systemd compris. **Pourquoi exécuter une unité en écart plutôt que refuser** : c'est elle qui tournera à l'échéance ; l'écart est dit. **Pourquoi refuser une tâche en cours** : `systemctl start` rejoindrait le travail en cours et attendrait sa fin, en présentant comme le résultat de l'essai celui d'une autre exécution. **Contrepartie** : `cron run` exige systemd en PID 1 — le substitut `systemctl` des conteneurs ne sait pas l'éprouver |
+| D143 | Projets Symfony multi-instances | (1) **`spec.instances`** — `name` (`[a-z][a-z0-9]{0,11}`), `domains`, `env` — découpe un projet **`php-symfony`** en instances qui partagent **un seul code** (`www/`, un compte, un home) et ont chacune **ses domaines, son vhost, son certificat, son pool, sa base, son vhost AMQP et ses variables**. (2) **Déclaration matérialisée**, comme D135 : vhost, pool, certificat et base de chaque instance sont écrits dans la déclaration, marqués `instance: <nom>` ; la normalisation recalcule `spec.domains` (premier domaine de la première instance en principal, tous les autres en alias) et les domaines des vhosts et certificats marqués. Nommage : pool et vhost `<instance>` (fichiers `<id>_<instance>.conf`), certificat `<id>-<instance>`, base et compte `<id>_<instance>`. (3) **Tâches et services dérivés** : chaque entrée de `spec.crons` et `spec.services` tourne une fois par instance, sous le nom `<nom>-<instance>` — journal déclaré suffixé de même —, sauf **`perInstance: false`** ; la déclaration ne porte que la forme commune (`ExpandedCrons`, `ExpandedServices`), et deux noms dérivés qui se rencontrent sont refusés. (4) **AMQP** : `spec.amqp` sert de modèle, et chaque instance reçoit le vhost `<vhost>_<instance>` et le compte `<compte>_<instance>`, de même topologie (`AMQPDeclarations`). (5) **Variables** : un fichier par instance et par lecteur, **`/etc/ogs/env/<id>.<instance>.env`** (`EnvironmentFile=` des tâches et services, sans tiret) et **`/etc/ogs/env/<id>.<instance>.fpm.conf`** (`include` en fin du pool de l'instance), **0600 root:root**, gérés — en-tête, empreinte, cinq états, `--force`, retrait par `removal.File`. Ils portent les variables déclarées, puis celles d'ogs, qui l'emportent : `OGS_INSTANCE`, **`APP_CACHE_DIR` et `APP_LOG_DIR`** (`www/var/instances/<instance>/cache` et `/log`), `DATABASE_URL` et `MESSENGER_TRANSPORT_DSN` de l'instance, mots de passe compris ; ces cinq noms ne se déclarent pas. L'étape est **non critique**, relit les secrets à l'application, et un secret indisponible écrit le fichier sans lui, code 6. Le diff ne montre que les noms. (6) **Commandes** : `site create --instance nom=domaine[,domaine…]` (répétable ; `nom` seul sert le host), `ogs instance list | add | remove`, `secrets env --instance`, `amqp status` et `amqp purge --instance`. `instance remove` refuse la dernière instance, et laisse la base sur le serveur (« ogs db drop »). (7) **Refusés dans cette première version** : tout type autre que `php-symfony`, un projet adopté, une préproduction, `site clone` d'un projet multi-instances (code 2) | Trois cabinets servis par le même code Symfony exigeaient trois projets — trois homes, trois déploiements, trois copies du code — ou un vhost à la main, hors de la réconciliation. **Pourquoi un pool par instance** : FPM ne distingue les requêtes que par pool ; un `SetEnv` de vhost ou un `fastcgi_param` atteint l'application, mais s'écrit dans un fichier 0644 lisible de tous les comptes, et la `DATABASE_URL` porte un mot de passe. **Pourquoi un `include` de pool plutôt que des `env[]` dans le pool** : même raison, le pool est 0644 ; l'`include` est lu par le maître, en root, et ses `env[]` restent attachés au pool qui l'inclut (vérifié sous FPM 7.1, 8.3 et 8.5 ; un fichier absent n'est qu'un avertissement). **Pourquoi `/etc/ogs/env`** : systemd et FPM lisent ces fichiers en root, avant le changement d'identité — le raisonnement de D75 ; et le régime 0600 est celui d'`ogs harden`. **Pourquoi `APP_CACHE_DIR` et `APP_LOG_DIR`** : trois instances d'un même code partageraient sinon `var/cache` — conteneur compilé d'après les variables d'une seule, pools de cache applicatifs compris — et `var/log` ; le `MicroKernelTrait` de Symfony les lit. **Pourquoi un vhost AMQP par instance** : un worker consomme sa file ; partagée, un message de l'un serait traité avec la base d'un autre. **Pourquoi matérialiser plutôt que dériver** vhosts et pools : l'exploitant les règle instance par instance (preset, surcharges), et chaque provider les lit sans rien apprendre ; les tâches et services, eux, ne diffèrent que par leurs variables. **Contreparties** : `php-error.log` et les journaux d'accès sont communs aux instances ; le budget de connexions de D127 se calcule sur le projet entier et s'applique à chaque compte d'instance, une surestimation que `doctor` peut signaler ; le certificat d'une instance retirée reste sur le disque (`ogs cert delete`) ; `cron enable|disable` prennent le nom déclaré, toutes instances ensemble ; le host du projet nomme le home et l'identifiant mais n'est servi que si une instance le prend ; le déploiement — `bin/console` par instance, `cache:clear` sous chaque `APP_CACHE_DIR` — reste l'affaire de l'exploitant |
 
 ---
 
@@ -3592,6 +3593,70 @@ bannissement couvrirait l'adresse — n'écrit jamais rien, code 3. Sous `--dry-
   d'ufw ;
 - les règles marquées mais retouchées, et le nombre de règles de l'administrateur, laissées intactes.
 
+### 7.15 Projets multi-instances (D143)
+
+Un projet `php-symfony` peut servir plusieurs **instances** d'un même code : un compte, un home, un `www/`,
+et pour chaque instance ses domaines, son vhost, son certificat, son pool, sa base, son vhost AMQP et ses
+variables.
+
+```yaml
+spec:
+  app: {kind: php-symfony}
+  instances:
+    - name: alpha
+      domains: [app.alpha.example]
+      env: {APP_TENANT: alpha}
+    - name: beta
+      domains: [app.beta.example]
+  php:
+    pools:
+      - {name: alpha, instance: alpha, version: "8.4"}
+      - {name: beta, instance: beta, version: "8.4"}
+  web:
+    vhosts:
+      - {name: alpha, instance: alpha, pool: alpha, domains: [app.alpha.example], tls: {enabled: true, certificate: juris-alpha}}
+      - …
+  certificates:
+    - {name: juris-alpha, instance: alpha, domains: [app.alpha.example]}
+  databases:
+    - {engine: mysql, name: juris_alpha, user: juris_alpha, instance: alpha}
+  crons:
+    - {name: purge, schedule: "0 3 * * *", command: "bin/console app:purge"}     # une par instance
+    - {name: rapport, schedule: "0 6 * * 1", command: "…", perInstance: false}  # une seule
+  services:
+    - {name: async, template: symfony-messenger, …}                              # un par instance
+```
+
+`site create … --instance alpha=app.alpha.example --instance beta=app.beta.example` écrit cette
+déclaration ; `ogs instance add <id> <nom> <domaine>… [--env K=V]` ajoute une instance sur le modèle de la
+première (version et preset du pool, moteur et réglages de la base, challenge du certificat), `ogs instance
+remove <id> <nom>` la retire de la déclaration — l'apply suivant retire vhost, pool, unités, fichiers de
+variables et vhost AMQP ; la base reste, comme toute base retirée d'une déclaration.
+
+**Variables.** Chaque instance a deux fichiers gérés, 0600 root:root, écrits par le provider `instance`
+après les bases et le broker et avant les pools :
+
+| Fichier | Lu par | Forme |
+|---|---|---|
+| `/etc/ogs/env/<id>.<instance>.env` | systemd, `EnvironmentFile=` des tâches et services de l'instance | `K=V`, cité si la valeur l'exige |
+| `/etc/ogs/env/<id>.<instance>.fpm.conf` | le maître FPM, `include` en fin du pool de l'instance | `env[K] = V` (`template.FPMValue`) |
+
+Ils portent `spec.instances[].env`, puis `OGS_INSTANCE`, `APP_CACHE_DIR`, `APP_LOG_DIR` (sous
+`www/var/instances/<instance>/`), `DATABASE_URL` et `MESSENGER_TRANSPORT_DSN`, qui l'emportent et ne se
+déclarent pas. Un changement recharge la version PHP du pool, et redémarre la cible du projet s'il a des
+services. `ogs secrets env <id> --instance <nom>` affiche les chaînes de connexion d'une instance.
+
+**Tâches et services.** La déclaration porte la forme commune ; chaque entrée tourne une fois par instance,
+sous `<nom>-<instance>`, son journal suffixé de même, sauf `perInstance: false`. Toute commande qui désigne
+une tâche ou un service par son nom d'exécution (`cron run`, `cron logs`, `service logs`) prend le nom
+dérivé ; `cron enable|disable` prennent le nom déclaré.
+
+**Refus** (code 3 au chargement, la clé étant neuve) : type autre que `php-symfony`, projet adopté,
+préproduction, nom d'instance hors grammaire ou en double, domaine servi par deux instances, instance sans
+domaine, sans pool ou sans vhost, vhost d'une instance sur le pool d'une autre, entrée marquée pour une
+instance absente, `perInstance` sans instance, variable réservée ou sur plusieurs lignes, deux noms dérivés
+qui se rencontrent. `site clone` d'un projet multi-instances rend le code 2.
+
 ---
 
 ## 8. Secrets et keystore
@@ -3746,6 +3811,7 @@ ogs
 ├── site create <domaine>            façade composite (voir §10.2)
 ├── site clone <domaine> --to prep    duplique un site vers un autre environnement
 ├── site list | show | delete
+├── instance list | add | remove     instances d'un projet Symfony multi-instances (§7.15)
 │
 ├── project create <id>              projet nu, sans ressources
 ├── project list | show | edit | delete | rename
@@ -3855,6 +3921,15 @@ Comportement : construit le projet en mémoire, écrit `/etc/ogs/projects/shopfr
 et celui du parc, demande une seule confirmation pour les deux, applique en saga par le chemin d'`ogs apply`
 (D112), puis affiche le récapitulatif avec les chaînes de connexion générées. Une création que la saga défait
 entière retire sa déclaration : la commande se relance telle quelle une fois la cause levée.
+
+Variante multi-instances (D143, §7.15) — un code, plusieurs sites, chacun sa base, son certificat, son vhost
+AMQP et ses variables :
+
+```
+ogs site create app.alpha.example --id juris --db mysql --messenger async \
+  --service symfony-messenger:async:2 \
+  --instance alpha --instance beta=app.beta.example --instance gamma=app.gamma.example
+```
 
 Options transverses : `--dry-run`, `--yes`, `--non-interactive`, `--force`, `--output`, `--verbose`,
 `--quiet`, `--no-hooks`, `--config`. `--dry-run` est **simulé** par les commandes qui le savent et
@@ -4556,6 +4631,13 @@ Scénarios exigés :
     réinstallation le rend actif, la purge retire les unités et dit ce qu'elle garde. Les scripts sont
     lancés par `apt-get -o DPkg::Path="$PATH"` : apt 3 fixe leur `PATH` sans `/usr/local`, où vivent la
     trace et le substitut de `systemctl`.
+47. **Instances** (D143, scénario `instances`, sous systemd, MariaDB, Apache puis nginx) : deux instances
+    d'un même code ; chaque domaine répond, par son pool, avec ses propres `OGS_INSTANCE`, `APP_CACHE_DIR`,
+    base et variable déclarée — le maître FPM lit en root le fichier 0600 inclus, et ses `env[]` restent au
+    pool qui l'inclut ; la tâche de chaque instance, lancée par `cron run`, voit ses variables par
+    `EnvironmentFile=` ; la `DATABASE_URL` de chaque fichier se connecte à sa base ; aucune `DATABASE_URL`
+    dans un fichier lisible de tous ; une instance ajoutée est servie au premier apply, une instance retirée
+    emporte vhost, pool, unités et fichiers en laissant sa base ; la suppression ne laisse rien.
 
 ### 16.3 Bancs hors conteneur
 
