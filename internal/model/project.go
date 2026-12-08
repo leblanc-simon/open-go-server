@@ -52,11 +52,16 @@ type Spec struct {
 	// <racine des homes>/<groupe>/, ses bases préfixées « <groupe>_ ». Ce n'est
 	// ni un groupe Unix — c'est User.Group — ni un accès partagé. Figé à la
 	// création : le home et les noms de bases sont écrits dans la déclaration.
-	Group        string            `yaml:"group,omitempty"`
-	App          App               `yaml:"app"`
-	User         User              `yaml:"user"`
-	Layout       Layout            `yaml:"layout"`
-	Domains      []Domain          `yaml:"domains,omitempty"`
+	Group   string   `yaml:"group,omitempty"`
+	App     App      `yaml:"app"`
+	User    User     `yaml:"user"`
+	Layout  Layout   `yaml:"layout"`
+	Domains []Domain `yaml:"domains,omitempty"`
+	// Instances déclare les instances d'un projet multi-instances (D143) : un
+	// même code servi sous plusieurs domaines, chaque instance avec son vhost,
+	// son certificat, son pool, sa base, son vhost AMQP et ses variables. Avec
+	// elles, spec.domains se déduit des domaines des instances.
+	Instances    []Instance        `yaml:"instances,omitempty"`
 	Databases    []Database        `yaml:"databases,omitempty"`
 	AMQP         *AMQP             `yaml:"amqp,omitempty"`
 	PHP          PHP               `yaml:"php,omitempty"`
@@ -130,8 +135,24 @@ type Domain struct {
 	Target string `yaml:"target,omitempty"`
 }
 
+// Instance est l'une des instances d'un projet multi-instances (D143).
+type Instance struct {
+	// Name nomme l'instance : [a-z][a-z0-9]{0,11}. Il suffixe le vhost, le
+	// pool, le certificat, la base, le vhost AMQP, les tâches et les services
+	// de l'instance.
+	Name string `yaml:"name"`
+	// Domains sont les domaines servis par l'instance, le premier en principal.
+	Domains []string `yaml:"domains"`
+	// Env porte les variables propres à l'instance, reçues par son pool, ses
+	// tâches et ses services. ogs y ajoute les siennes (InstanceEnvKeys).
+	Env map[string]string `yaml:"env,omitempty"`
+}
+
 // Database est une base de données et son utilisateur principal.
 type Database struct {
+	// Instance rattache la base à une instance (D143) : elle devient la
+	// DATABASE_URL de celle-ci.
+	Instance   string   `yaml:"instance,omitempty"`
 	Engine     string   `yaml:"engine"`
 	Cluster    string   `yaml:"cluster,omitempty"`
 	Name       string   `yaml:"name"`
@@ -203,6 +224,9 @@ type PHP struct {
 type Pool struct {
 	Name    string `yaml:"name"`
 	Version string `yaml:"version"`
+	// Instance rattache le pool à une instance (D143) : il inclut le fichier
+	// des variables de celle-ci, secrets compris.
+	Instance string `yaml:"instance,omitempty"`
 	// Preset est le dimensionnement **déclaré**. Vide, le pool suit le preset
 	// par défaut de la machine (« php.pool.defaultPreset » de config.yaml, D103),
 	// descendu d'un cran en préproduction si l'environnement le demande. La
@@ -284,6 +308,9 @@ func (w Web) TLSDisabled() bool { return w.TLS != nil && !w.TLS.Enabled }
 // VHost est un hôte virtuel.
 type VHost struct {
 	Name string `yaml:"name"`
+	// Instance rattache le vhost à une instance (D143) : ses domaines sont
+	// ceux de l'instance.
+	Instance string `yaml:"instance,omitempty"`
 	// File est le nom réel du fichier d'un vhost adopté, dans sites-available et
 	// sites-enabled. Le nom suivi de l'extension du moteur ne le désigne pas
 	// toujours : l'usage Debian pour nginx est un fichier sans extension
@@ -314,7 +341,10 @@ type Block struct {
 
 // Certificate est un certificat propre au projet.
 type Certificate struct {
-	Name        string   `yaml:"name"`
+	Name string `yaml:"name"`
+	// Instance rattache le certificat à une instance (D143) : ses domaines
+	// sont ceux de l'instance.
+	Instance    string   `yaml:"instance,omitempty"`
 	Domains     []string `yaml:"domains"`
 	Challenge   string   `yaml:"challenge,omitempty"`
 	DNSProvider string   `yaml:"dnsProvider,omitempty"`
@@ -338,6 +368,13 @@ type CronJob struct {
 	// Timezone est le fuseau de l'horaire (D140), qui l'emporte sur
 	// « cron.timezone » de config.yaml ; vide, celui-ci.
 	Timezone string `yaml:"timezone,omitempty"`
+	// PerInstance, faux, fait tourner la tâche une seule fois pour un projet
+	// multi-instances, sans les variables d'aucune instance ; absent, elle
+	// tourne pour chaque instance (D143).
+	PerInstance *bool `yaml:"perInstance,omitempty"`
+	// Instance est l'instance d'une tâche dérivée (ExpandedCrons), jamais
+	// écrite dans la déclaration.
+	Instance string `yaml:"-"`
 }
 
 // Service est un service systemd généré depuis un template.
@@ -347,6 +384,12 @@ type Service struct {
 	Instances int               `yaml:"instances,omitempty"`
 	Params    map[string]string `yaml:"params,omitempty"`
 	Enabled   *bool             `yaml:"enabled,omitempty"`
+	// PerInstance, faux, ne lance le service qu'une fois pour un projet
+	// multi-instances ; absent, il est lancé pour chaque instance (D143).
+	PerInstance *bool `yaml:"perInstance,omitempty"`
+	// Instance est l'instance d'un service dérivé (ExpandedServices), jamais
+	// écrite dans la déclaration.
+	Instance string `yaml:"-"`
 }
 
 // Sudo paramètre la délégation pour ce projet.
@@ -691,6 +734,9 @@ func (p *Project) Normalize(homeRoot, prepDomain string, opts ...NormalizeOption
 	}
 	p.Spec.Layout.Dirs = p.defaultDirs(at)
 
+	// Les domaines d'un projet multi-instances sont ceux de ses instances
+	// (D143), recalculés à chaque normalisation : une seule source.
+	p.syncInstances()
 	if len(p.Spec.Domains) == 0 {
 		p.Spec.Domains = []Domain{{Name: effective, Role: "primary"}}
 	}

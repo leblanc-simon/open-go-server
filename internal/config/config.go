@@ -998,6 +998,19 @@ func (p Paths) SudoersFile(id string) string { return filepath.Join(p.SudoersDir
 // EnvFile est le fichier d'environnement d'un projet (D75).
 func (p Paths) EnvFile(id string) string { return filepath.Join(p.EnvFilesDir(), id+".env") }
 
+// InstanceEnvFile est le fichier des variables d'une instance (D143), lu par
+// systemd pour ses tâches et ses services. Le point ne figure dans aucun
+// identifiant : le nom ne peut pas être le fichier de D75 d'un autre projet.
+func (p Paths) InstanceEnvFile(id, instance string) string {
+	return filepath.Join(p.EnvFilesDir(), id+"."+instance+".env")
+}
+
+// InstanceFPMFile porte les mêmes variables pour FPM, que le pool de
+// l'instance inclut.
+func (p Paths) InstanceFPMFile(id, instance string) string {
+	return filepath.Join(p.EnvFilesDir(), id+"."+instance+".fpm.conf")
+}
+
 // ProjectRunDir renvoie le répertoire d'exécution d'un projet (verrous, sockets).
 func (p Paths) ProjectRunDir(id string) string { return filepath.Join(p.RunDir(), id) }
 

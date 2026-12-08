@@ -326,6 +326,7 @@ func Project(p *model.Project, homeRoot string) error {
 	validateServices(p, add)
 	validateCertificates(p, add)
 	validateMail(p, add)
+	validateInstances(p, adopted, add)
 	return errs.OrNil()
 }
 
@@ -1073,11 +1074,13 @@ func uniquenessConflicts(projects []*model.Project, prepDomain string) []conflic
 			}
 			return out
 		}},
+		// Un projet multi-instances déclare un vhost par instance (D143).
 		{"vhost AMQP", map[string]int{}, func(p *model.Project) []string {
-			if p.Spec.AMQP == nil {
-				return nil
+			var out []string
+			for _, a := range p.AMQPDeclarations() {
+				out = append(out, a.Vhost)
 			}
-			return []string{p.Spec.AMQP.Vhost}
+			return out
 		}},
 		{"pool PHP", map[string]int{}, func(p *model.Project) []string {
 			out := make([]string, 0, len(p.Spec.PHP.Pools))
