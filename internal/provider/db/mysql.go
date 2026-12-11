@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -34,17 +35,35 @@ func (c *mysqlClient) Endpoint(ctx context.Context) (Endpoint, error) {
 	if err := c.db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
 		return Endpoint{}, fmt.Errorf("%w : %v", ErrUnavailable, err)
 	}
-	engine := "mysql"
-	if strings.Contains(strings.ToLower(version), "mariadb") {
-		engine = "mariadb"
-	}
-	// La version est tronquée à « majeure.mineure » : c'est ce qu'attend Doctrine
-	// dans serverVersion, et cela évite un DSN qui change à chaque correctif.
-	short := version
-	if parts := strings.SplitN(version, ".", 3); len(parts) >= 2 {
-		short = parts[0] + "." + parts[1]
-	}
+	engine, short := serverVersion(version)
 	return Endpoint{Engine: engine, Host: "127.0.0.1", Port: c.port, Version: short}, nil
+}
+
+// reMySQLVersion lit « majeure.mineure.correctif » en tête de VERSION(), sans le
+// suffixe de la distribution (« 8.0.36-0ubuntu0.22.04.1 », « 8.4.3-log »).
+var reMySQLVersion = regexp.MustCompile(`^\d+\.\d+\.\d+`)
+
+// reMariaDBVersion lit la version qui précède « -MariaDB » : un ancien préfixe de
+// compatibilité (« 5.5.5-10.11.6-MariaDB ») la précède parfois.
+var reMariaDBVersion = regexp.MustCompile(`(?i)(\d+\.\d+\.\d+)-mariadb`)
+
+// serverVersion rend le moteur et la version que porte le serverVersion du DSN,
+// d'après VERSION() (D144). Doctrine choisit sa plateforme et ses particularités
+// au correctif près, et ne reconnaît MariaDB qu'à « mariadb » dans la chaîne :
+// MySQL rend « 8.0.36 », MariaDB « mariadb-10.11.6 ». Le DSN change donc à la mise
+// à jour du serveur, et le premier apply qui suit réécrit les fichiers
+// d'environnement. Une version illisible passe telle quelle.
+func serverVersion(version string) (engine, short string) {
+	if m := reMariaDBVersion.FindStringSubmatch(version); m != nil {
+		return "mariadb", "mariadb-" + m[1]
+	}
+	if strings.Contains(strings.ToLower(version), "mariadb") {
+		return "mariadb", version
+	}
+	if full := reMySQLVersion.FindString(version); full != "" {
+		return "mysql", full
+	}
+	return "mysql", version
 }
 
 func (c *mysqlClient) Databases(ctx context.Context) (map[string]bool, error) {

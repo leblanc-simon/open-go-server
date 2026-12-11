@@ -68,3 +68,50 @@ func TestEnvVarName(t *testing.T) {
 		}
 	}
 }
+
+// TestServerVersionMySQLAuCorrectif verrouille D144 : MySQL garde le correctif,
+// sans le suffixe de la distribution ; MariaDB se nomme, faute de quoi Doctrine
+// le prend pour un MySQL.
+func TestServerVersionMySQLAuCorrectif(t *testing.T) {
+	cas := []struct{ brute, moteur, version string }{
+		{"8.0.36", "mysql", "8.0.36"},
+		{"8.0.36-0ubuntu0.22.04.1", "mysql", "8.0.36"},
+		{"8.4.3-log", "mysql", "8.4.3"},
+		{"5.7.44-48-log", "mysql", "5.7.44"},
+		{"9.1", "mysql", "9.1"},
+		{"10.11.6-MariaDB-0+deb12u1", "mariadb", "mariadb-10.11.6"},
+		{"11.4.2-MariaDB", "mariadb", "mariadb-11.4.2"},
+		{"5.5.5-10.6.18-MariaDB-log", "mariadb", "mariadb-10.6.18"},
+	}
+	for _, c := range cas {
+		moteur, version := serverVersion(c.brute)
+		if moteur != c.moteur || version != c.version {
+			t.Errorf("serverVersion(%q) = %s %s, attendu %s %s", c.brute, moteur, version, c.moteur, c.version)
+		}
+	}
+	dsn, err := DSN(Endpoint{Engine: "mysql", Version: "8.0.36"}, "shopfr", "shopfr", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("serverVersion"); got != "8.0.36" {
+		t.Errorf("serverVersion au correctif absent : %s", dsn)
+	}
+}
+
+func TestDSNMariaDBNommeLeMoteur(t *testing.T) {
+	dsn, err := DSN(Endpoint{Engine: "mariadb", Version: "mariadb-10.11.6"}, "shopfr", "shopfr", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "mysql" || u.Query().Get("serverVersion") != "mariadb-10.11.6" {
+		t.Errorf("DSN MariaDB : %s", dsn)
+	}
+}
